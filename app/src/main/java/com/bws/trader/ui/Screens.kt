@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bws.trader.core.EngineConfig
 import com.bws.trader.core.EngineState
+import com.bws.trader.core.Equity
+import com.bws.trader.core.EquityParser
 import com.bws.trader.core.FnoData
 import com.bws.trader.core.IST
 import com.bws.trader.core.Order
@@ -154,62 +156,112 @@ fun EmptyState(text: String) {
 }
 
 // ───────── Watchlist ─────────
+const val WATCHLIST_MAX = 100
+
 @Composable
 fun WatchlistScreen(
     watch: List<String>, signals: List<SignalRow>, ltp: Map<String, Double>, holding: Set<String>, fno: FnoData?,
-    onOpen: (String) -> Unit, onAdd: (String) -> Unit,
+    equities: List<Equity>, onOpen: (String) -> Unit, onAdd: (String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val bySym = signals.associateBy { it.symbol }
+    val results = remember(query, equities, fno) {
+        if (query.trim().length < 2) emptyList()
+        else {
+            val indices = fno?.items?.values?.filter { it.isIndex }?.map { Equity(it.symbol, "${it.symbol} index (F&O)", "INDEX") }.orEmpty()
+            EquityParser.search(indices + equities, query, 30)
+        }
+    }
+    fun tryAdd(sym: String) {
+        val s = sym.trim().uppercase()
+        when {
+            !Regex("^[A-Z0-9&-]{1,20}$").matches(s) -> error = "Enter a valid NSE symbol"
+            s in watch -> error = "$s is already in your watchlist"
+            watch.size >= WATCHLIST_MAX -> error = "Watchlist is full ($WATCHLIST_MAX)"
+            else -> { onAdd(s); error = null }
+        }
+    }
     Column {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it.uppercase(); error = null },
-                label = { Text("Add NSE symbol, e.g. WIPRO") }, singleLine = true,
+                label = { Text(if (equities.isEmpty()) "Add NSE symbol, e.g. WIPRO" else "Search ${equities.size} NSE stocks") },
+                singleLine = true,
                 isError = error != null, supportingText = { error?.let { Text(it) } },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = {
-                val s = query.trim()
-                when {
-                    !Regex("^[A-Z0-9&-]{1,20}$").matches(s) -> error = "Enter a valid NSE symbol"
-                    s in watch -> error = "$s is already in your watchlist"
-                    watch.size >= 50 -> error = "Watchlist is full (50)"
-                    else -> { onAdd(s); query = "" }
-                }
-            }) { Text("Add") }
+            if (query.isNotBlank()) TextButton(onClick = { query = ""; error = null }) { Text("Clear") }
         }
-        Muted("  ${watch.size} / 50", 11)
-        LazyColumn {
-            items(watch, key = { it }) { sym ->
-                val r = bySym[sym]
-                val price = ltp[sym] ?: r?.close
-                val chg = if (price != null && r != null && r.prevClose > 0) price - r.prevClose else 0.0
-                val pct = if (r != null && r.prevClose > 0 && price != null) (price / r.prevClose - 1) * 100 else 0.0
-                val u = fno?.items?.get(sym)
-                Row(
-                    Modifier.fillMaxWidth().clickable { onOpen(sym) }.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(sym, fontSize = 15.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Muted(if (u?.isIndex == true) "INDEX" else "NSE", 10)
-                            if (!r?.action.isNullOrEmpty()) ActionChip(r!!.action) else SignalChip(r?.signal)
-                            if (u != null) Chip("F&O", Color(0xFF8E5BD8))
-                            if (sym in holding) Chip("HOLDING", Accent)
+        if (query.trim().length >= 2) {
+            if (equities.isEmpty()) Muted("  The full NSE stock list is still downloading. You can add a symbol you know exactly:", 11)
+            LazyColumn {
+                if (results.none { it.symbol == query.trim() }) item {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { tryAdd(query) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Add \"${query.trim()}\" as typed", color = Accent, modifier = Modifier.weight(1f))
+                        Icon(Icons.Filled.Add, contentDescription = null, tint = Accent)
+                    }
+                    HorizontalDivider()
+                }
+                items(results, key = { "r_" + it.symbol }) { e ->
+                    val inWatch = e.symbol in watch
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpen(e.symbol) }.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(e.symbol, fontSize = 15.sp)
+                                if (e.series.isNotEmpty() && e.series != "EQ") Chip(e.series, Color.Gray)
+                                if (fno?.items?.containsKey(e.symbol) == true) Chip("F&O", Color(0xFF8E5BD8))
+                            }
+                            Muted(e.name, 11)
+                        }
+                        IconButton(onClick = { if (!inWatch) tryAdd(e.symbol) }) {
+                            Icon(if (inWatch) Icons.Filled.Check else Icons.Filled.Add,
+                                contentDescription = if (inWatch) "In watchlist" else "Add to watchlist",
+                                tint = if (inWatch) Up else Accent)
                         }
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(money(price), fontSize = 15.sp, color = pnlColor(chg))
-                        Spacer(Modifier.height(4.dp))
-                        Muted("${signed(chg)} (${signed(pct)}%)", 11)
-                    }
+                    HorizontalDivider()
                 }
-                HorizontalDivider()
+                if (results.isEmpty() && equities.isNotEmpty()) item { EmptyState("No NSE stock matches \"${query.trim()}\"") }
+            }
+        } else {
+            Muted("  ${watch.size} / $WATCHLIST_MAX · type to search all NSE stocks", 11)
+            LazyColumn {
+                items(watch, key = { it }) { sym ->
+                    val r = bySym[sym]
+                    val price = ltp[sym] ?: r?.close
+                    val chg = if (price != null && r != null && r.prevClose > 0) price - r.prevClose else 0.0
+                    val pct = if (r != null && r.prevClose > 0 && price != null) (price / r.prevClose - 1) * 100 else 0.0
+                    val u = fno?.items?.get(sym)
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpen(sym) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(sym, fontSize = 15.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Muted(if (u?.isIndex == true) "INDEX" else "NSE", 10)
+                                if (!r?.action.isNullOrEmpty()) ActionChip(r!!.action) else SignalChip(r?.signal)
+                                if (u != null) Chip("F&O", Color(0xFF8E5BD8))
+                                if (sym in holding) Chip("HOLDING", Accent)
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(money(price), fontSize = 15.sp, color = pnlColor(chg))
+                            Spacer(Modifier.height(4.dp))
+                            Muted("${signed(chg)} (${signed(pct)}%)", 11)
+                        }
+                    }
+                    HorizontalDivider()
+                }
             }
         }
     }

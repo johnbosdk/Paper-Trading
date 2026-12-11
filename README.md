@@ -30,6 +30,9 @@ If the run shows a red cross, open it, copy the error text, and send it to Claud
 
 ## First run on the phone
 - Allow notifications.
+- Type in the Watchlist search box to find any of the ~2,300 NSE stocks by symbol or company name
+  (the list downloads from NSE automatically and refreshes weekly). Tap a result for its chart and
+  orders, or + to add it to the watchlist (up to 100 stocks).
 - Phone Settings > Apps > BWS Trader > Battery > **Unrestricted** so background checks run on time.
 - Tap refresh on the Watchlist. Add stocks with their NSE symbol (e.g. WIPRO, TATAMOTORS).
 

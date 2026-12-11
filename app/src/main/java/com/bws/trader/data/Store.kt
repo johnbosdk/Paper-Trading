@@ -4,6 +4,8 @@ import android.content.Context
 import com.bws.trader.core.ChainRow
 import com.bws.trader.core.EngineConfig
 import com.bws.trader.core.EngineState
+import com.bws.trader.core.Equity
+import com.bws.trader.core.EquityParser
 import com.bws.trader.core.FnoData
 import com.bws.trader.core.FnoUnderlying
 import com.bws.trader.core.Order
@@ -172,6 +174,29 @@ object Store {
 
     fun resetAccount(ctx: Context) {
         synchronized(lock) { p(ctx).edit().remove("engine").putLong("lastBar", 0L).apply() }
+    }
+
+    // ── All NSE stocks (NSE's EQUITY_L.csv kept as a file, parsed once) ──
+    @Volatile private var eqCache: List<Equity>? = null
+
+    fun equitiesFile(ctx: Context) = File(ctx.applicationContext.filesDir, "equities.csv")
+
+    fun equities(ctx: Context): List<Equity> {
+        eqCache?.let { return it }
+        synchronized(this) {
+            if (eqCache == null) {
+                eqCache = runCatching { equitiesFile(ctx).takeIf { it.exists() }?.readText()?.let { EquityParser.parse(it) } }
+                    .getOrNull() ?: emptyList()
+            }
+            return eqCache!!
+        }
+    }
+
+    fun saveEquities(ctx: Context, csv: String, parsed: List<Equity>) {
+        synchronized(this) {
+            equitiesFile(ctx).writeText(csv)
+            eqCache = parsed
+        }
     }
 
     // ── NSE F&O list (kept in a file, cached in memory) ──

@@ -116,6 +116,14 @@ fun TraderApp() {
         if (withContext(Dispatchers.IO) { NseFno.isStale(ctx) }) updateFno(false)
     }
     LaunchedEffect(Unit) {
+        val msg = withContext(Dispatchers.IO) {
+            Store.equities(ctx)                       // load the saved list in the background
+            if (NseFno.equitiesStale(ctx)) runCatching { NseFno.downloadEquities(ctx) }.getOrNull() else null
+        }
+        tick++
+        if (msg != null && msg.startsWith("Couldn't")) say(msg)
+    }
+    LaunchedEffect(Unit) {
         refresh()
         while (true) {
             delay(60_000)
@@ -130,6 +138,7 @@ fun TraderApp() {
     val watch = remember(tick) { Store.watchlist(ctx) }
     val status = remember(tick) { Store.status(ctx) }
     val fno = remember(tick) { Store.fno(ctx) }
+    val equities = remember(tick) { Store.equities(ctx) }
 
     val stock = openStock
     if (stock != null) {
@@ -142,7 +151,13 @@ fun TraderApp() {
             onBack = { openStock = null },
             onOrder = { side, size, product -> say(Actions.order(ctx, stock, side, size, product)); tick++ },
             onExit = { say(Actions.exit(ctx, stock)); tick++ },
-            onRemove = { Store.setWatchlist(ctx, watch - stock); openStock = null; tick++ },
+            inWatch = stock in watch,
+            onToggleWatch = {
+                if (stock in watch) { Store.setWatchlist(ctx, watch - stock); say("$stock removed from watchlist") }
+                else if (watch.size >= WATCHLIST_MAX) say("Watchlist is full ($WATCHLIST_MAX)")
+                else { Store.setWatchlist(ctx, watch + stock); refresh(); say("$stock added to watchlist") }
+                tick++
+            },
         )
     } else {
         val tabs = listOf(
@@ -167,15 +182,15 @@ fun TraderApp() {
             Column(Modifier.padding(pad).fillMaxSize()) {
                 Header(tabs[tab].label, status, busy, refresh)
                 when (tab) {
-                    0 -> WatchlistScreen(watch, signals, ltp, state.positions.keys, fno,
+                    0 -> WatchlistScreen(watch, signals, ltp, state.positions.keys, fno, equities,
                         onOpen = { openStock = it },
-                        onAdd = { s -> Store.setWatchlist(ctx, watch + s); tick++; refresh() })
+                        onAdd = { s -> Store.setWatchlist(ctx, watch + s); tick++; refresh(); say("$s added to watchlist") })
                     1 -> FnoScreen(fno, watch, fnoBusy,
                         onUpdate = { updateFno(true) },
                         onOpen = { openStock = it },
                         onToggleWatch = { s ->
                             if (s in watch) Store.setWatchlist(ctx, watch - s)
-                            else if (watch.size >= 50) say("Watchlist is full (50)")
+                            else if (watch.size >= WATCHLIST_MAX) say("Watchlist is full ($WATCHLIST_MAX)")
                             else { Store.setWatchlist(ctx, watch + s); refresh() }
                             tick++
                         })

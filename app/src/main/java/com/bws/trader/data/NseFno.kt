@@ -1,6 +1,7 @@
 package com.bws.trader.data
 
 import android.content.Context
+import com.bws.trader.core.EquityParser
 import com.bws.trader.core.FnoParser
 import com.bws.trader.core.IST
 import java.io.ByteArrayInputStream
@@ -70,6 +71,38 @@ object NseFno {
             day = day.minusDays(1)
         }
         return "Couldn't download the F&O list from NSE ($lastError). NSE sometimes blocks apps; try again later or on Wi-Fi."
+    }
+
+    /** Downloads NSE's list of all listed stocks (EQUITY_L.csv). Returns a message for the user. */
+    fun downloadEquities(ctx: Context): String {
+        if (CookieHandler.getDefault() == null) CookieHandler.setDefault(CookieManager())
+        runCatching { get("https://www.nseindia.com/") }
+        var last = ""
+        for (url in listOf(
+            "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv",
+            "https://archives.nseindia.com/content/equities/EQUITY_L.csv",
+        )) {
+            try {
+                val (code, bytes) = get(url)
+                if (code == 200 && bytes.isNotEmpty()) {
+                    val text = bytes.toString(Charsets.UTF_8)
+                    val list = EquityParser.parse(text)
+                    if (list.size < 500) error("only ${list.size} rows")
+                    Store.saveEquities(ctx, text, list)
+                    return "Stock list updated: ${list.size} NSE stocks"
+                }
+                last = "HTTP $code"
+            } catch (e: Exception) {
+                last = e.message ?: e.javaClass.simpleName
+            }
+        }
+        return "Couldn't download the NSE stock list ($last). Try again later or on Wi-Fi."
+    }
+
+    /** True if the saved stock list is missing or more than 7 days old. */
+    fun equitiesStale(ctx: Context): Boolean {
+        val f = Store.equitiesFile(ctx)
+        return !f.exists() || System.currentTimeMillis() - f.lastModified() > 7L * 86_400_000
     }
 
     /** True if the saved list is missing or more than 3 days old. */

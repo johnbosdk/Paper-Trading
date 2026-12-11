@@ -74,7 +74,7 @@ fun StockScreen(
     suggestedSize: (spotSide: String, product: String) -> Int,
     contractFor: (spotSide: String, product: String, spot: Double) -> Pair<Contract?, String?>,
     onBack: () -> Unit, onOrder: (spotSide: String, size: Int, product: String) -> Unit,
-    onExit: () -> Unit, onRemove: () -> Unit,
+    onExit: () -> Unit, inWatch: Boolean, onToggleWatch: () -> Unit,
 ) {
     val candles by produceState(initialValue = Runner.candleCache[symbol], symbol) {
         if (value == null) {
@@ -127,7 +127,9 @@ fun StockScreen(
                     Text(symbol, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                     Muted("${if (isIndex) "INDEX" else "NSE"}${if (fno != null) " · F&O · lot ${fno.lotSize}" else ""} · 15 min candles", 11)
                 }
-                TextButton(onClick = onRemove) { Text("Remove", color = Down) }
+                TextButton(onClick = onToggleWatch) {
+                    if (inWatch) Text("Remove", color = Down) else Text("+ Watchlist", color = Accent)
+                }
             }
             Column(Modifier.padding(horizontal = 16.dp)) {
                 Text(money(price), fontSize = 30.sp, color = pnlColor(chg))
