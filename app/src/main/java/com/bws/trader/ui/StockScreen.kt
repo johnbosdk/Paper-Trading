@@ -1,0 +1,443 @@
+package com.bws.trader.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bws.trader.core.Candle
+import com.bws.trader.core.Contract
+import com.bws.trader.core.EngineConfig
+import com.bws.trader.core.FnoUnderlying
+import com.bws.trader.core.IST
+import com.bws.trader.core.Indicators
+import com.bws.trader.core.PaperEngine
+import com.bws.trader.core.Position
+import com.bws.trader.core.Pricing
+import com.bws.trader.core.SignalRow
+import com.bws.trader.core.contractLabel
+import com.bws.trader.core.isIndexSymbol
+import com.bws.trader.data.Runner
+import com.bws.trader.data.Yahoo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+@Composable
+fun StockScreen(
+    symbol: String, row: SignalRow?, ltp: Double?, position: Position?, fno: FnoUnderlying?, cfg: EngineConfig,
+    snack: SnackbarHostState,
+    suggestedSize: (spotSide: String, product: String) -> Int,
+    contractFor: (spotSide: String, product: String, spot: Double) -> Pair<Contract?, String?>,
+    onBack: () -> Unit, onOrder: (spotSide: String, size: Int, product: String) -> Unit,
+    onExit: () -> Unit, onRemove: () -> Unit,
+) {
+    val candles by produceState(initialValue = Runner.candleCache[symbol], symbol) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { Yahoo.quote(symbol, Instant.now().epochSecond).candles }.getOrNull()
+            }?.also { if (it.isNotEmpty()) Runner.candleCache[symbol] = it }
+        }
+    }
+    val isIndex = fno?.isIndex == true || isIndexSymbol(symbol)
+    var product by remember(symbol) {
+        mutableStateOf(
+            when {
+                fno == null -> "EQ"
+                isIndex -> if (cfg.fnoMode == "EQ") "FUT" else cfg.fnoMode
+                else -> cfg.fnoMode
+            },
+        )
+    }
+    var orderSide by remember { mutableStateOf<String?>(null) }
+    val sig = remember(row, candles) { row ?: candles?.takeIf { it.size > 200 }?.let { Indicators.snapshot(symbol, it) } }
+    val price = ltp ?: sig?.close
+    val chg = if (price != null && sig != null && sig.prevClose > 0) price - sig.prevClose else 0.0
+    val pct = if (price != null && sig != null && sig.prevClose > 0) (price / sig.prevClose - 1) * 100 else 0.0
+    val now = Instant.now().epochSecond
+    val engine = remember(cfg) { PaperEngine(cfg) }
+
+    val buyLabel = when (product) { "FUT" -> "BUY FUT"; "OPT" -> "BUY CE"; else -> "BUY" }
+    val sellLabel = when (product) { "FUT" -> "SELL FUT"; "OPT" -> "BUY PE"; else -> "SELL" }
+    val held = position?.spotSide
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snack) },
+        bottomBar = {
+            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = { orderSide = "LONG" }, modifier = Modifier.weight(1f).height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                ) { Text(if (held == "SHORT") "EXIT ${position?.label?.substringAfter(' ') ?: ""}".trim() else buyLabel, maxLines = 1) }
+                Button(
+                    onClick = { orderSide = "SHORT" }, modifier = Modifier.weight(1f).height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Down),
+                ) { Text(if (held == "LONG") "EXIT ${position?.label?.substringAfter(' ') ?: ""}".trim() else sellLabel, maxLines = 1) }
+            }
+        },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                Column(Modifier.weight(1f)) {
+                    Text(symbol, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                    Muted("${if (isIndex) "INDEX" else "NSE"}${if (fno != null) " · F&O · lot ${fno.lotSize}" else ""} · 15 min candles", 11)
+                }
+                TextButton(onClick = onRemove) { Text("Remove", color = Down) }
+            }
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Text(money(price), fontSize = 30.sp, color = pnlColor(chg))
+                Muted("${signed(chg)} (${signed(pct)}%) today", 13)
+                Spacer(Modifier.height(12.dp))
+                val c = candles
+                if (c == null || c.size < 30) {
+                    Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                        Muted(if (c == null) "Loading chart…" else "Not enough data for a chart", 13)
+                    }
+                } else {
+                    val ema = remember(c) { Indicators.ema(DoubleArray(c.size) { c[it].close }, 20).toList() }
+                    val m = remember(c) { if (c.size > 200) Indicators.marks(Indicators.analyze(c).state) else null }
+                    val n = min(60, c.size)
+                    CandleChart(c.takeLast(n), ema.takeLast(n), m?.event?.takeLast(n), m?.regime?.takeLast(n))
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Chip("▲ BUY", Up); Chip("▼ SELL", Down); Chip("▬ HOLD", Up); Chip("▬ STAY OUT", Down)
+                    }
+                    Muted("Last $n candles of 15 min · blue line = 20 EMA", 11)
+                }
+                val action = remember(candles, sig) {
+                    candles?.takeIf { it.size > 200 }?.let { Indicators.marks(Indicators.analyze(it).state).action }
+                        ?: sig?.action?.takeIf { it.isNotEmpty() }
+                }
+                Section("Signal") { ActionChip(action ?: when (sig?.signal) { 1 -> "BUY NOW"; -1 -> "SELL NOW"; 0 -> "WAIT"; else -> "NO DATA" }) }
+                Muted(
+                    when (action) {
+                        "BUY NOW" -> "A buy signal just fired on the last closed candle."
+                        "HOLD" -> "Bought on an earlier BUY signal: hold until a SELL signal, stop-loss or target."
+                        "SELL NOW" -> "A sell signal just fired: exit longs (or short / buy PE)."
+                        "STAY OUT" -> "Last signal was SELL: stay out of longs until the next BUY."
+                        else -> "No clear signal yet."
+                    }, 12,
+                )
+                if (sig != null) {
+                    Detail("Bull / bear points", "${sig.bull} / ${sig.bear}  (4 needed)")
+                    Detail("RSI", "%.1f".format(sig.rsi))
+                    Detail(if (sig.signal == -1) "Stop-loss (short)" else "Stop-loss", money(sig.stop))
+                    Detail("Target", money(sig.target))
+                    Detail("Volume spike", if (sig.volSpike) "Yes" else "No")
+                    Detail("As of candle", hhmm(sig.barTime))
+                } else {
+                    Muted("No signal yet. Add to watchlist and refresh.", 12)
+                }
+
+                if (fno != null) {
+                    Section("Trade as") {}
+                    Segmented(listOf("EQ" to "Shares", "FUT" to "Futures", "OPT" to "Options"), product,
+                        enabled = { it != "EQ" || !isIndex }) { product = it }
+                    Spacer(Modifier.height(8.dp))
+                    if (price != null) ContractInfo(product, price, fno, cfg, contractFor, now)
+                    if (fno.chain.isNotEmpty() && price != null) OptionChain(symbol, fno, price, candles, now)
+                }
+
+                if (position != null) {
+                    Section("Your paper position") {
+                        val pnl = engine.unrealized(position, price, now)
+                        Text(signed(pnl), color = pnlColor(pnl))
+                    }
+                    Detail("Contract", position.label)
+                    Detail("Side / qty", "${position.side} ${position.qty}${if (position.product != "EQ") " (${position.lots} lot)" else ""}")
+                    Detail("Average price", money(position.entry))
+                    if (price != null && position.product == "OPT") Detail("Premium now (est.)", money(engine.markPrice(position, price, now)))
+                    Detail(if (position.product == "EQ") "Stop-loss / target" else "Stock SL / target", "${money(position.sl)} / ${money(position.tp)}")
+                    TextButton(onClick = onExit) { Text("Exit position", color = Down) }
+                }
+                Spacer(Modifier.height(16.dp))
+                Muted("Paper trading only. Not investment advice.", 11)
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    orderSide?.let { side ->
+        val closing = position != null && position.spotSide != side
+        val (contract, why) = remember(side, product, price) {
+            if (closing || price == null) null to null else contractFor(side, product, price)
+        }
+        var sizeText by remember(side, product) {
+            mutableStateOf((if (closing) position!!.qty else suggestedSize(side, product)).toString())
+        }
+        val size = sizeText.toIntOrNull()
+        val lot = contract?.lotSize ?: 1
+        val unitPrice = when {
+            contract == null || price == null -> null
+            contract.product == "OPT" -> Pricing.optionPrice(contract, price, now)
+            else -> price
+        }
+        AlertDialog(
+            onDismissRequest = { orderSide = null },
+            title = {
+                Text(
+                    when {
+                        closing -> "Exit ${position!!.label}"
+                        contract != null -> "${if (contract.product == "OPT" || side == "LONG") "Buy" else "Sell"} ${contractLabel(symbol, contract)}"
+                        else -> symbol
+                    },
+                )
+            },
+            text = {
+                Column {
+                    when {
+                        closing -> Text("Closes your position of ${position!!.qty} at the latest price.")
+                        contract == null -> Text(why ?: "Can't place this order.", color = Down)
+                        else -> {
+                            OutlinedTextField(
+                                value = sizeText, onValueChange = { sizeText = it.filter(Char::isDigit) },
+                                label = { Text(if (contract.product == "EQ") "Quantity" else "Lots (1 lot = $lot)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                isError = size == null || size < 1,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            val qty = (size ?: 0) * (if (contract.product == "EQ") 1 else lot)
+                            val value = (unitPrice ?: 0.0) * qty
+                            when (contract.product) {
+                                "OPT" -> {
+                                    Muted("Premium ≈ ${money(unitPrice)} (estimated) × $qty = ₹${money(value)}", 12)
+                                    Muted("Max loss = premium paid. Expiry ${shortDay(contract.expiry)}.", 12)
+                                }
+                                "FUT" -> {
+                                    Muted("Price ≈ ${money(price)} · Qty $qty · Value ₹${money(value)}", 12)
+                                    Muted("Margin blocked ≈ ₹${money(value * cfg.futMarginPct / 100)} · Expiry ${shortDay(contract.expiry)}", 12)
+                                }
+                                else -> Muted("Price ≈ ${money(price)} · Value ≈ ₹${money(value)}", 12)
+                            }
+                            Muted("Market order · Intraday (MIS) · stop-loss and target set on the ${if (isIndex) "index" else "stock"} price", 12)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Muted("Paper trade with virtual money", 12)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (closing) { onExit(); orderSide = null }
+                    else if (contract != null && size != null && size >= 1) { onOrder(side, size, product); orderSide = null }
+                    else if (contract == null) orderSide = null
+                }) {
+                    Text(
+                        if (closing) "EXIT" else if (contract == null) "OK" else if (side == "LONG" || contract.product == "OPT") "BUY" else "SELL",
+                        color = if (side == "LONG") Accent else Down,
+                    )
+                }
+            },
+            dismissButton = { TextButton(onClick = { orderSide = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun Section(title: String, right: @Composable () -> Unit) {
+    Spacer(Modifier.height(16.dp))
+    HorizontalDivider()
+    Spacer(Modifier.height(12.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        right()
+    }
+}
+
+@Composable
+private fun Detail(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Muted(label, 13)
+        Spacer(Modifier.weight(1f))
+        Text(value, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun ContractInfo(
+    product: String, spot: Double, u: FnoUnderlying, cfg: EngineConfig,
+    contractFor: (String, String, Double) -> Pair<Contract?, String?>, now: Long,
+) {
+    when (product) {
+        "FUT" -> {
+            val c = contractFor("LONG", "FUT", spot).first
+            if (c == null) Muted("No upcoming futures expiry in the F&O file. Tap Update on the F&O tab.", 12)
+            else {
+                Detail("Contract", contractLabel(u.symbol, c))
+                Detail("Lot size", "${u.lotSize}")
+                Detail("1 lot value", "₹${money(spot * u.lotSize)}")
+                Detail("Margin for 1 lot (≈${cfg.futMarginPct.toInt()}%)", "₹${money(spot * u.lotSize * cfg.futMarginPct / 100)}")
+            }
+        }
+        "OPT" -> {
+            val ce = contractFor("LONG", "OPT", spot).first
+            val pe = contractFor("SHORT", "OPT", spot).first
+            if (ce == null || pe == null) Muted("No upcoming options expiry in the F&O file. Tap Update on the F&O tab.", 12)
+            else {
+                val ceP = Pricing.optionPrice(ce, spot, now); val peP = Pricing.optionPrice(pe, spot, now)
+                Detail("BUY CE (bullish)", "${contractLabel(u.symbol, ce).substringAfter(' ')} ≈ ${money(ceP)}")
+                Detail("BUY PE (bearish)", "${contractLabel(u.symbol, pe).substringAfter(' ')} ≈ ${money(peP)}")
+                Detail("Lot size", "${u.lotSize}")
+                Detail("1 lot cost (CE / PE)", "₹${money(ceP * u.lotSize)} / ₹${money(peP * u.lotSize)}")
+                Detail("Volatility used", "%.0f%%".format(ce.sigma * 100))
+            }
+        }
+        else -> Muted("Trading the shares. Switch to Futures or Options to trade F&O.", 12)
+    }
+}
+
+@Composable
+private fun OptionChain(symbol: String, u: FnoUnderlying, spot: Double, candles: List<Candle>?, now: Long) {
+    val sigma = candles?.let { Pricing.historicalVol(it) } ?: 0.25
+    val expiry = Pricing.nextExpiry(u.optExpiries, LocalDate.now(IST)) ?: u.optExpiries.firstOrNull() ?: return
+    val nseExpiry = u.optExpiries.firstOrNull() ?: expiry
+    val atm = Pricing.atmStrike(u, symbol, spot)
+    val strikes = u.chain.sortedBy { abs(it.strike - atm) }.take(11).sortedBy { it.strike }
+    Section("Option chain · ${shortDay(expiry)}") { Muted("vol %.0f%%".format(sigma * 100), 11) }
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        listOf("CE OI", "CE prev", "CE est", "Strike", "PE est", "PE prev", "PE OI").forEachIndexed { i, h ->
+            Text(h, fontSize = 10.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(if (i == 3) 1.2f else 1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+    }
+    HorizontalDivider()
+    strikes.forEach { r ->
+        val ce = Pricing.optionPrice(Contract("OPT", u.lotSize, "CE", r.strike, expiry, sigma), spot, now)
+        val pe = Pricing.optionPrice(Contract("OPT", u.lotSize, "PE", r.strike, expiry, sigma), spot, now)
+        val isAtm = r.strike == atm
+        Row(
+            Modifier.fillMaxWidth().background(if (isAtm) Accent.copy(alpha = 0.08f) else Color.Transparent).padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val cells = listOf(compactOi(r.ceOi), money(r.ceSettle), money(ce), money(r.strike), money(pe), money(r.peSettle), compactOi(r.peOi))
+            cells.forEachIndexed { i, t ->
+                Text(
+                    t, fontSize = 11.sp, modifier = Modifier.weight(if (i == 3) 1.2f else 1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    fontWeight = if (i == 3) FontWeight.Medium else FontWeight.Normal,
+                    color = when { i < 3 && r.strike < spot -> Up; i > 3 && r.strike > spot -> Up; else -> Color.Unspecified },
+                )
+            }
+        }
+        HorizontalDivider()
+    }
+    Muted("prev / OI = NSE settlement and open interest for ${shortDay(nseExpiry)} expiry, previous trading day. " +
+        "est = estimated premium now. Green = in the money.", 10)
+}
+
+private fun compactOi(x: Long): String = when {
+    x >= 10_000_000 -> "%.1fCr".format(x / 10_000_000.0)
+    x >= 100_000 -> "%.1fL".format(x / 100_000.0)
+    x >= 1_000 -> "%.1fK".format(x / 1_000.0)
+    else -> x.toString()
+}
+
+@Composable
+fun ActionChip(action: String) = when (action) {
+    "BUY NOW" -> Chip("BUY NOW", Up)
+    "HOLD" -> Chip("HOLD", Accent)
+    "SELL NOW" -> Chip("SELL NOW", Down)
+    "STAY OUT" -> Chip("STAY OUT", Down)
+    else -> Chip(action, Color.Gray)
+}
+
+/** Candles + 20 EMA, with ▲ BUY / ▼ SELL markers and a HOLD (green) / STAY OUT (red) band along the bottom. */
+@Composable
+fun CandleChart(c: List<Candle>, ema: List<Double>, events: List<Int>? = null, regime: List<Int>? = null) {
+    Canvas(Modifier.fillMaxWidth().height(240.dp)) {
+        val band = 8f
+        val pad = 14f                                   // room for markers above/below candles
+        val plotH = size.height - band - 2 * pad - 4f
+        val emaValid = ema.filter { !it.isNaN() }
+        val hi = max(c.maxOf { it.high }, emaValid.maxOrNull() ?: Double.MIN_VALUE)
+        val lo = min(c.minOf { it.low }, emaValid.minOrNull() ?: Double.MAX_VALUE)
+        val range = if (hi - lo > 0) hi - lo else 1.0
+        val w = size.width / c.size
+        fun y(p: Double) = (pad + (hi - p) / range * plotH).toFloat()
+        regime?.forEachIndexed { i, r ->
+            if (r != 0) {
+                val col = if (r == 1) Up else Down
+                drawRect(col.copy(alpha = 0.06f), Offset(i * w, 0f), Size(w, size.height - band))
+                drawRect(col.copy(alpha = 0.7f), Offset(i * w, size.height - band), Size(w, band))
+            }
+        }
+        c.forEachIndexed { i, k ->
+            val x = i * w + w / 2
+            val col = if (k.close >= k.open) Up else Down
+            drawLine(col, Offset(x, y(k.high)), Offset(x, y(k.low)), strokeWidth = 1.5f)
+            val top = y(max(k.open, k.close))
+            val bottom = y(min(k.open, k.close))
+            drawRect(col, Offset(x - w * 0.35f, top), Size(w * 0.7f, max(bottom - top, 1.5f)))
+        }
+        val path = Path()
+        var started = false
+        ema.forEachIndexed { i, v ->
+            if (!v.isNaN()) {
+                val x = i * w + w / 2
+                if (!started) { path.moveTo(x, y(v)); started = true } else path.lineTo(x, y(v))
+            }
+        }
+        drawPath(path, Accent, style = Stroke(width = 2f))
+        events?.forEachIndexed { i, e ->
+            if (e == 0 || i >= c.size) return@forEachIndexed
+            val x = i * w + w / 2
+            val s = max(5f, min(9f, w * 0.6f))
+            val tri = Path()
+            if (e == 1) {
+                val top = y(c[i].low) + 3f
+                tri.moveTo(x, top); tri.lineTo(x - s, top + s * 1.4f); tri.lineTo(x + s, top + s * 1.4f)
+            } else {
+                val bottom = y(c[i].high) - 3f
+                tri.moveTo(x, bottom); tri.lineTo(x - s, bottom - s * 1.4f); tri.lineTo(x + s, bottom - s * 1.4f)
+            }
+            tri.close()
+            drawPath(tri, if (e == 1) Up else Down)
+        }
+    }
+}

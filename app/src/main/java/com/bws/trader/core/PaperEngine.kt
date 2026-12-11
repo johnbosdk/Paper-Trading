@@ -1,0 +1,298 @@
+package com.bws.trader.core
+
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * An open paper position. side = LONG/SHORT for shares and futures; options are always bought (LONG).
+ * sl / tp are levels on the UNDERLYING price (for shares they are the share price itself).
+ */
+data class Position(
+    val symbol: String, val side: String, val qty: Int, val entry: Double,
+    val sl: Double, val tp: Double, val entryTime: Long, val barTime: Long, val source: String,
+    val product: String = "EQ", val lotSize: Int = 1, val optType: String = "", val strike: Double = 0.0,
+    val expiry: String = "", val sigma: Double = 0.0, val spotEntry: Double = 0.0,
+) {
+    /** Direction on the underlying: a bought CE profits when the stock rises, a bought PE when it falls. */
+    val spotSide: String get() = if (product == "OPT") (if (optType == "CE") "LONG" else "SHORT") else side
+    val lots: Int get() = if (lotSize > 0) qty / lotSize else qty
+    val contract: Contract get() = Contract(product, lotSize, optType, strike, expiry, sigma)
+    val label: String get() = contractLabel(symbol, contract)
+}
+
+data class Trade(
+    val symbol: String, val side: String, val qty: Int, val entryTime: Long, val entry: Double,
+    val exitTime: Long, val exit: Double, val reason: String, val gross: Double, val costs: Double, val net: Double,
+    val label: String = symbol, val product: String = "EQ",
+)
+
+/** One line in the Orders tab. side = BUY or SELL (what was sent to the virtual exchange). */
+data class Order(
+    val time: Long, val symbol: String, val side: String, val qty: Int, val price: Double, val tag: String,
+    val label: String = symbol, val product: String = "EQ",
+)
+
+data class EngineConfig(
+    val capital: Double = 1_000_000.0,
+    val riskPct: Double = 1.0,
+    val maxPositionPct: Double = 20.0,
+    val maxPositions: Int = 5,
+    val dailyLossPct: Double = 2.0,
+    val allowShorts: Boolean = true,
+    val autoTrade: Boolean = true,
+    val costPct: Double = 0.06,           // shares: round-trip charges % of turnover
+    val slippagePct: Double = 0.05,       // shares: per side
+    val noNewAfterMin: Int = 14 * 60 + 45,
+    val squareOffMin: Int = 15 * 60 + 15,
+    // F&O
+    val fnoMode: String = "EQ",           // how F&O stocks are traded on signals: EQ, FUT or OPT
+    val futMarginPct: Double = 20.0,      // approx. margin blocked per futures contract value
+    val futCostPct: Double = 0.03,        // futures round-trip charges %
+    val futSlippagePct: Double = 0.03,
+    val optBudgetPct: Double = 2.0,       // max premium per options trade, % of capital
+    val optFlatCost: Double = 40.0,       // brokerage per options round trip (Rs)
+    val optCostPct: Double = 0.1,         // other option charges % of premium turnover
+    val optSlippagePct: Double = 0.5,     // per side, % of premium
+)
+
+class EngineState(
+    var day: String = "",
+    var dayPnl: Double = 0.0,
+    val positions: MutableMap<String, Position> = linkedMapOf(),
+    val trades: MutableList<Trade> = mutableListOf(),
+    val orders: MutableList<Order> = mutableListOf(),
+) {
+    val realized: Double get() = trades.sumOf { it.net }
+}
+
+private val expFmt = DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH)
+
+fun contractLabel(symbol: String, c: Contract): String {
+    val exp = if (c.expiry.isNotEmpty()) LocalDate.parse(c.expiry).format(expFmt).uppercase() else ""
+    val k = if (c.strike % 1.0 == 0.0) c.strike.toLong().toString() else c.strike.toString()
+    return when (c.product) {
+        "FUT" -> "$symbol $exp FUT"
+        "OPT" -> "$symbol $exp $k ${c.optType}"
+        else -> symbol
+    }
+}
+
+/** Virtual-money trading. No real orders are ever placed. Share logic mirrors paper_trader.py. */
+class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: ZoneId = IST) {
+    /** Messages for notifications / snackbars produced during the last call. */
+    val messages = mutableListOf<String>()
+    var lastError: String? = null
+
+    fun startDay(st: EngineState, now: Long) {
+        val d = localDate(now, zone).toString()
+        if (st.day != d) { st.day = d; st.dayPnl = 0.0 }
+    }
+
+    fun suggestedQty(price: Double, atr: Double): Int {
+        val risk = rules.slMult * atr
+        if (risk.isNaN() || risk <= 0 || price <= 0) return 0
+        return floor(min(cfg.capital * cfg.riskPct / 100 / risk, cfg.capital * cfg.maxPositionPct / 100 / price)).toInt()
+    }
+
+    /** Lots for futures (risk-based) or options (premium budget). */
+    fun suggestedLots(c: Contract, spot: Double, atr: Double, now: Long): Int = when (c.product) {
+        "FUT" -> {
+            val riskPerLot = rules.slMult * atr * c.lotSize
+            if (riskPerLot.isNaN() || riskPerLot <= 0) 0 else floor(cfg.capital * cfg.riskPct / 100 / riskPerLot).toInt()
+        }
+        "OPT" -> {
+            val prem = Pricing.optionPrice(c, spot, now)
+            if (prem <= 0) 0 else floor(cfg.capital * cfg.optBudgetPct / 100 / (prem * c.lotSize)).toInt()
+        }
+        else -> suggestedQty(spot, atr)
+    }
+
+    /** Price of the instrument itself (share/future = underlying price, option = estimated premium). */
+    fun markPrice(p: Position, spot: Double, now: Long): Double =
+        if (p.product == "OPT") Pricing.optionPrice(p.contract, spot, now) else spot
+
+    fun unrealized(p: Position, spot: Double?, now: Long): Double {
+        if (spot == null || spot.isNaN()) return 0.0
+        val m = markPrice(p, spot, now)
+        return if (p.side == "LONG") (m - p.entry) * p.qty else (p.entry - m) * p.qty
+    }
+
+    fun marginUsed(p: Position): Double = when (p.product) {
+        "FUT" -> p.entry * p.qty * cfg.futMarginPct / 100
+        else -> p.entry * p.qty
+    }
+
+    fun available(st: EngineState): Double = cfg.capital + st.realized - st.positions.values.sumOf { marginUsed(it) }
+
+    /**
+     * Open a position. spotSide = LONG (bullish) or SHORT (bearish) on the underlying.
+     * For options, a bullish view buys a CE and a bearish view buys a PE (contract must say which).
+     * size = shares for EQ, lots for FUT/OPT (null = automatic).
+     */
+    fun open(
+        st: EngineState, sym: String, spotSide: String, spot: Double, atr: Double, now: Long, barTime: Long,
+        source: String, size: Int? = null, contract: Contract = Contract(),
+    ): Boolean {
+        lastError = null
+        val risk = rules.slMult * atr
+        if (risk.isNaN() || risk <= 0) { lastError = "Not enough price history"; return false }
+        if (sym in st.positions) { lastError = "Already holding $sym"; return false }
+        val c = contract
+        val p: Position
+        when (c.product) {
+            "EQ" -> {
+                val qty = size ?: suggestedQty(spot, atr)
+                if (qty < 1) { lastError = "Quantity too small"; return false }
+                val slip = spot * cfg.slippagePct / 100
+                val entry = r2(if (spotSide == "LONG") spot + slip else spot - slip)
+                val sl = r2(if (spotSide == "LONG") entry - risk else entry + risk)
+                val tp = r2(if (spotSide == "LONG") entry + rules.rr * risk else entry - rules.rr * risk)
+                p = Position(sym, spotSide, qty, entry, sl, tp, now, barTime, source, spotEntry = spot)
+            }
+            "FUT" -> {
+                val lots = size ?: suggestedLots(c, spot, atr, now)
+                if (lots < 1) { lastError = "1 lot is more than your risk limit"; return false }
+                val qty = lots * c.lotSize
+                val slip = spot * cfg.futSlippagePct / 100
+                val entry = r2(if (spotSide == "LONG") spot + slip else spot - slip)
+                if (entry * qty * cfg.futMarginPct / 100 > available(st)) { lastError = "Not enough virtual margin"; return false }
+                p = Position(sym, spotSide, qty, entry,
+                    r2(if (spotSide == "LONG") spot - risk else spot + risk),
+                    r2(if (spotSide == "LONG") spot + rules.rr * risk else spot - rules.rr * risk),
+                    now, barTime, source, "FUT", c.lotSize, expiry = c.expiry, spotEntry = spot)
+            }
+            "OPT" -> {
+                val prem = Pricing.optionPrice(c, spot, now)
+                if (prem < 0.1) { lastError = "Option premium too small to trade"; return false }
+                val lots = size ?: suggestedLots(c, spot, atr, now)
+                if (lots < 1) { lastError = "1 lot costs more than your option budget"; return false }
+                val qty = lots * c.lotSize
+                val entry = Pricing.round05(prem * (1 + cfg.optSlippagePct / 100))
+                if (entry * qty > available(st)) { lastError = "Not enough virtual funds"; return false }
+                val bull = c.optType == "CE"
+                p = Position(sym, "LONG", qty, entry,
+                    r2(if (bull) spot - risk else spot + risk),
+                    r2(if (bull) spot + rules.rr * risk else spot - rules.rr * risk),
+                    now, barTime, source, "OPT", c.lotSize, c.optType, c.strike, c.expiry, c.sigma, spot)
+            }
+            else -> { lastError = "Unknown product"; return false }
+        }
+        st.positions[sym] = p
+        st.orders.add(Order(now, sym, if (p.side == "LONG") "BUY" else "SELL", p.qty, p.entry, source, p.label, p.product))
+        val lotTxt = if (p.product == "EQ") "x${p.qty}" else "${p.lots} lot (${p.qty})"
+        messages.add("${if (p.side == "LONG") "BUY" else "SELL"} ${p.label} $lotTxt @ ${fmt(p.entry)}  SL ${fmt(p.sl)}  TGT ${fmt(p.tp)}")
+        return true
+    }
+
+    /** Close at an UNDERLYING price; converted to the instrument's own price here. */
+    fun close(st: EngineState, sym: String, spot: Double, now: Long, reason: String) {
+        val p = st.positions.remove(sym) ?: return
+        val exit: Double
+        val costs: Double
+        when (p.product) {
+            "OPT" -> {
+                exit = Pricing.round05(markPrice(p, spot, now) * (1 - cfg.optSlippagePct / 100))
+                costs = r2(cfg.optFlatCost + (p.entry + exit) * p.qty * cfg.optCostPct / 100)
+            }
+            "FUT" -> {
+                val slip = spot * cfg.futSlippagePct / 100
+                exit = r2(if (p.side == "LONG") spot - slip else spot + slip)
+                costs = r2((p.entry + exit) * p.qty * cfg.futCostPct / 200)
+            }
+            else -> {
+                val slip = spot * cfg.slippagePct / 100
+                exit = r2(if (p.side == "LONG") spot - slip else spot + slip)
+                costs = r2((p.entry + exit) * p.qty * cfg.costPct / 200)
+            }
+        }
+        val gross = if (p.side == "LONG") (exit - p.entry) * p.qty else (p.entry - exit) * p.qty
+        val net = r2(gross - costs)
+        st.dayPnl = r2(st.dayPnl + net)
+        st.trades.add(Trade(sym, p.side, p.qty, p.entryTime, p.entry, now, exit, reason, r2(gross), costs, net, p.label, p.product))
+        st.orders.add(Order(now, sym, if (p.side == "LONG") "SELL" else "BUY", p.qty, exit, reason, p.label, p.product))
+        messages.add("EXIT ${p.label} @ ${fmt(exit)} ($reason)  P&L ${fmt(net)}")
+    }
+
+    /**
+     * One decision cycle on the latest closed candle of every symbol.
+     * contractFor(symbol, spotSide, spot, now) says what to trade (null = don't trade this symbol).
+     */
+    fun processBar(
+        st: EngineState, data: Map<String, List<Candle>>, now: Long,
+        contractFor: (String, String, Double, Long) -> Contract? = { _, _, _, _ -> Contract() },
+    ) {
+        startDay(st, now)
+        val mod = minuteOfDay(now, zone)
+        val today = localDate(now, zone)
+        val lossHit = st.dayPnl <= -cfg.capital * cfg.dailyLossPct / 100
+        for ((sym, candles) in data) {
+            if (candles.size <= rules.long) continue
+            val a = Indicators.analyze(candles, rules, true, zone)
+            val bar = candles.last()
+            if (localDate(bar.time, zone) != today) continue
+
+            st.positions[sym]?.let { p ->
+                val pDay = localDate(p.barTime, zone)
+                if (pDay < today) {
+                    val px = candles.lastOrNull { localDate(it.time, zone) == pDay }?.close ?: p.spotEntry
+                    close(st, sym, px, now, "missed 3:15 square-off")
+                }
+            }
+            st.positions[sym]?.let { p ->
+                if (bar.time > p.barTime) {
+                    if (p.spotSide == "LONG") {
+                        if (bar.low <= p.sl) close(st, sym, min(bar.open, p.sl), now, "stop-loss")
+                        else if (bar.high >= p.tp) close(st, sym, max(bar.open, p.tp), now, "target")
+                    } else {
+                        if (bar.high >= p.sl) close(st, sym, max(bar.open, p.sl), now, "stop-loss")
+                        else if (bar.low <= p.tp) close(st, sym, min(bar.open, p.tp), now, "target")
+                    }
+                }
+            }
+            val (buyEv, sellEv) = Indicators.lastEvents(a.state)
+            st.positions[sym]?.let { p ->
+                if ((p.spotSide == "LONG" && sellEv) || (p.spotSide == "SHORT" && buyEv)) close(st, sym, bar.close, now, "opposite signal")
+            }
+            val canOpen = cfg.autoTrade && mod < cfg.noNewAfterMin && !lossHit &&
+                sym !in st.positions && st.positions.size < cfg.maxPositions
+            if (!canOpen || !(buyEv || sellEv)) continue
+            val side = if (buyEv) "LONG" else "SHORT"
+            val c = contractFor(sym, side, bar.close, now) ?: continue
+            // Shorting shares needs allowShorts; futures shorts too; a bearish option trade is a bought PE (allowed).
+            if (side == "SHORT" && c.product != "OPT" && !cfg.allowShorts) continue
+            open(st, sym, side, bar.close, a.atr.last(), now, bar.time, "signal", null, c)
+        }
+    }
+
+    /**
+     * Between candles: close positions whose LIVE underlying price has crossed the stop-loss or target.
+     * Fills at the live price (which can be worse than the level after a jump).
+     */
+    fun checkLive(st: EngineState, prices: Map<String, Double>, now: Long) {
+        for (p in st.positions.values.toList()) {
+            val spot = prices[p.symbol] ?: continue
+            if (spot.isNaN() || spot <= 0) continue
+            val long = p.spotSide == "LONG"
+            when {
+                long && spot <= p.sl || !long && spot >= p.sl -> close(st, p.symbol, spot, now, "stop-loss (live)")
+                long && spot >= p.tp || !long && spot <= p.tp -> close(st, p.symbol, spot, now, "target (live)")
+            }
+        }
+    }
+
+    fun squareOffAll(st: EngineState, lastPrice: (String) -> Double?, now: Long) {
+        for (sym in st.positions.keys.toList()) {
+            close(st, sym, lastPrice(sym) ?: st.positions.getValue(sym).spotEntry, now, "3:15 square-off")
+        }
+    }
+
+    companion object {
+        fun r2(x: Double) = Math.round(x * 100) / 100.0
+        fun fmt(x: Double) = String.format(Locale.US, "%,.2f", x)
+    }
+}

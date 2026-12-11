@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- three candles rising -->
+    <path android:fillColor="#FFFFFF" android:pathData="M37,58h6v18h-6z M40,52h0.01v30h-0.01z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M51,46h6v20h-6z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M65,34h6v22h-6z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="2" android:pathData="M40,52V82 M54,40V72 M68,28V62" />
+</vector>

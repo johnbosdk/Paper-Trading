@@ -1,0 +1,561 @@
+package com.bws.trader.ui
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bws.trader.core.EngineConfig
+import com.bws.trader.core.EngineState
+import com.bws.trader.core.FnoData
+import com.bws.trader.core.IST
+import com.bws.trader.core.Order
+import com.bws.trader.core.PaperEngine
+import com.bws.trader.core.SignalRow
+import com.bws.trader.core.localDate
+import com.bws.trader.data.Market
+import com.bws.trader.data.Store
+import java.text.NumberFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+// ───────── Look and formatting ─────────
+val Up = Color(0xFF1E9E5A)
+val Down = Color(0xFFDB4437)
+val Accent = Color(0xFF3A6FD8)
+private val inFmt = NumberFormat.getNumberInstance(Locale.forLanguageTag("en-IN")).apply {
+    minimumFractionDigits = 2; maximumFractionDigits = 2
+}
+private val intFmt = NumberFormat.getIntegerInstance(Locale.forLanguageTag("en-IN"))
+private val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
+private val dateTimeFmt = DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH)
+private val shortDate = DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH)
+
+fun money(x: Double?): String = if (x == null || x.isNaN()) "--" else inFmt.format(x)
+fun fmtCount(x: Long): String = intFmt.format(x)
+fun signed(x: Double): String = (if (x > 0) "+" else "") + money(x)
+fun pnlColor(x: Double): Color = when { x > 0 -> Up; x < 0 -> Down; else -> Color.Gray }
+fun hhmm(t: Long): String = Instant.ofEpochSecond(t).atZone(IST).format(timeFmt)
+fun dateTime(t: Long): String = Instant.ofEpochSecond(t).atZone(IST).format(dateTimeFmt)
+fun shortDay(iso: String): String = runCatching { LocalDate.parse(iso).format(shortDate) }.getOrDefault(iso)
+
+@Composable
+fun Muted(text: String, size: Int = 12) =
+    Text(text, fontSize = size.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+fun Chip(text: String, color: Color) {
+    Text(
+        text, color = color, fontSize = 10.sp, fontWeight = FontWeight.Medium,
+        modifier = Modifier.background(color.copy(alpha = 0.12f), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+fun SignalChip(signal: Int?) = when (signal) {
+    1 -> Chip("BUY NOW", Up)
+    -1 -> Chip("SELL NOW", Down)
+    0 -> Chip("WAIT", Color.Gray)
+    else -> Chip("NO DATA", Color.Gray)
+}
+
+/** A row of choices (like Shares / Futures / Options). */
+@Composable
+fun Segmented(options: List<Pair<String, String>>, selected: String, enabled: (String) -> Boolean = { true }, onSelect: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (key, label) ->
+            val on = key == selected
+            val ok = enabled(key)
+            Box(
+                Modifier.weight(1f)
+                    .border(1.dp, if (on) Accent else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                    .background(if (on) Accent.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(6.dp))
+                    .clickable(enabled = ok) { onSelect(key) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, fontSize = 13.sp, color = when { !ok -> Color.Gray.copy(alpha = 0.5f); on -> Accent; else -> Color.Unspecified })
+            }
+        }
+    }
+}
+
+@Composable
+fun Header(title: String, status: String, busy: Boolean, onRefresh: () -> Unit) {
+    val open = Market.isOpen(Instant.now().epochSecond)
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            if (busy) CircularProgressIndicator(Modifier.size(22.dp).padding(2.dp), strokeWidth = 2.dp)
+            else IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Chip(if (open) "MARKET OPEN" else "MARKET CLOSED", if (open) Up else Color.Gray)
+            Spacer(Modifier.width(8.dp))
+            Muted(status, 11)
+        }
+        Spacer(Modifier.height(4.dp))
+        Chip("PAPER TRADING · VIRTUAL MONEY", Accent)
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider()
+    }
+}
+
+@Composable
+fun EmptyState(text: String) {
+    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { Muted(text, 14) }
+}
+
+// ───────── Watchlist ─────────
+@Composable
+fun WatchlistScreen(
+    watch: List<String>, signals: List<SignalRow>, ltp: Map<String, Double>, holding: Set<String>, fno: FnoData?,
+    onOpen: (String) -> Unit, onAdd: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val bySym = signals.associateBy { it.symbol }
+    Column {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it.uppercase(); error = null },
+                label = { Text("Add NSE symbol, e.g. WIPRO") }, singleLine = true,
+                isError = error != null, supportingText = { error?.let { Text(it) } },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = {
+                val s = query.trim()
+                when {
+                    !Regex("^[A-Z0-9&-]{1,20}$").matches(s) -> error = "Enter a valid NSE symbol"
+                    s in watch -> error = "$s is already in your watchlist"
+                    watch.size >= 50 -> error = "Watchlist is full (50)"
+                    else -> { onAdd(s); query = "" }
+                }
+            }) { Text("Add") }
+        }
+        Muted("  ${watch.size} / 50", 11)
+        LazyColumn {
+            items(watch, key = { it }) { sym ->
+                val r = bySym[sym]
+                val price = ltp[sym] ?: r?.close
+                val chg = if (price != null && r != null && r.prevClose > 0) price - r.prevClose else 0.0
+                val pct = if (r != null && r.prevClose > 0 && price != null) (price / r.prevClose - 1) * 100 else 0.0
+                val u = fno?.items?.get(sym)
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(sym) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(sym, fontSize = 15.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Muted(if (u?.isIndex == true) "INDEX" else "NSE", 10)
+                            if (!r?.action.isNullOrEmpty()) ActionChip(r!!.action) else SignalChip(r?.signal)
+                            if (u != null) Chip("F&O", Color(0xFF8E5BD8))
+                            if (sym in holding) Chip("HOLDING", Accent)
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(money(price), fontSize = 15.sp, color = pnlColor(chg))
+                        Spacer(Modifier.height(4.dp))
+                        Muted("${signed(chg)} (${signed(pct)}%)", 11)
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+// ───────── F&O list ─────────
+@Composable
+fun FnoScreen(
+    fno: FnoData?, watch: List<String>, updating: Boolean,
+    onUpdate: () -> Unit, onOpen: (String) -> Unit, onToggleWatch: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("ALL") }
+    Column {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                if (fno == null) Muted("F&O list not downloaded yet", 13)
+                else {
+                    val s = fno.items.values.count { !it.isIndex }; val i = fno.items.values.count { it.isIndex }
+                    Text("$s stocks + $i indices", fontSize = 14.sp)
+                    Muted("NSE F&O file of ${shortDay(fno.asOf)}", 11)
+                }
+            }
+            if (updating) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            else OutlinedButton(onClick = onUpdate) { Text("Update") }
+        }
+        if (fno == null) {
+            EmptyState("Tap Update to download the latest F&O list from NSE: lot sizes, expiries and option chains.")
+        } else {
+        OutlinedTextField(
+            value = query, onValueChange = { query = it.uppercase() }, singleLine = true,
+            label = { Text("Search F&O symbol") },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
+        Box(Modifier.padding(16.dp, 8.dp)) {
+            Segmented(listOf("ALL" to "All", "STK" to "Stocks", "IDX" to "Indices"), filter) { filter = it }
+        }
+        val list = fno.items.values
+            .filter { query.isBlank() || it.symbol.contains(query.trim()) }
+            .filter { filter == "ALL" || (filter == "IDX") == it.isIndex }
+            .sortedWith(compareBy({ !it.isIndex }, { it.symbol }))
+        Muted("  ${list.size} shown · tap for chart, option chain and orders", 11)
+        LazyColumn {
+            items(list, key = { it.symbol }) { u ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(u.symbol) }.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(u.symbol, fontSize = 15.sp)
+                            if (u.isIndex) Chip("INDEX", Color(0xFF8E5BD8))
+                        }
+                        Muted(
+                            "Lot ${u.lotSize} · Fut ${u.futExpiries.firstOrNull()?.let { shortDay(it) } ?: "--"} · " +
+                                "Opt ${u.optExpiries.firstOrNull()?.let { shortDay(it) } ?: "--"}", 11,
+                        )
+                    }
+                    val inWatch = u.symbol in watch
+                    IconButton(onClick = { onToggleWatch(u.symbol) }) {
+                        Icon(if (inWatch) Icons.Filled.Check else Icons.Filled.Add,
+                            contentDescription = if (inWatch) "In watchlist" else "Add to watchlist",
+                            tint = if (inWatch) Up else Accent)
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+        }
+    }
+}
+
+// ───────── Orders ─────────
+@Composable
+fun OrdersScreen(orders: List<Order>) {
+    if (orders.isEmpty()) EmptyState("No orders yet. Paper orders from signals or your Buy/Sell taps appear here.")
+    else LazyColumn {
+        items(orders.reversed()) { o ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Chip(o.side, if (o.side == "BUY") Accent else Down)
+                        Muted("Qty ${o.qty}", 12)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(o.label, fontSize = 15.sp)
+                    Muted("${if (o.product == "EQ") "NSE" else "NFO"} · MIS · ${o.tag}", 11)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Muted(dateTime(o.time), 11)
+                    Spacer(Modifier.height(4.dp))
+                    Text("@ ${money(o.price)}", fontSize = 14.sp)
+                    Chip("COMPLETE", Up)
+                }
+            }
+            HorizontalDivider()
+        }
+    }
+}
+
+// ───────── Positions ─────────
+@Composable
+fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Double>, onExit: (String) -> Unit) {
+    val now = Instant.now().epochSecond
+    val engine = remember(cfg) { PaperEngine(cfg) }
+    val today = localDate(now)
+    val closedToday = state.trades.filter { localDate(it.exitTime) == today }
+    val open = state.positions.values.toList()
+    val unreal = open.sumOf { engine.unrealized(it, ltp[it.symbol], now) }
+    val booked = closedToday.sumOf { it.net }
+    var confirm by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn {
+        item {
+            Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Muted("Total P&L today", 13)
+                Text(signed(unreal + booked), fontSize = 28.sp, color = pnlColor(unreal + booked))
+                Muted("Open ${signed(unreal)}  ·  Booked ${signed(booked)}", 12)
+            }
+            HorizontalDivider()
+        }
+        if (open.isEmpty() && closedToday.isEmpty()) item { EmptyState("No positions today.") }
+        if (open.isNotEmpty()) item { Muted("  Open positions (${open.size})", 12) }
+        items(open, key = { "o_" + it.symbol }) { p ->
+            val spot = ltp[p.symbol]
+            val pnl = engine.unrealized(p, spot, now)
+            val mark = spot?.let { engine.markPrice(p, it, now) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Chip(if (p.side == "LONG") "LONG" else "SHORT", if (p.side == "LONG") Accent else Down)
+                        if (p.product != "EQ") Chip(if (p.product == "FUT") "FUT" else "OPT", Color(0xFF8E5BD8))
+                        val q = if (p.side == "LONG") p.qty else -p.qty
+                        Muted(if (p.product == "EQ") "Qty $q" else "${p.lots} lot · Qty $q", 12)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(p.label, fontSize = 15.sp)
+                    Muted("Avg ${money(p.entry)} · LTP ${money(mark)}${if (p.product == "OPT") " (est.)" else ""}", 11)
+                    Muted("${if (p.product == "EQ") "" else "Stock "}SL ${money(p.sl)} · TGT ${money(p.tp)} · ${p.source}", 11)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(signed(pnl), color = pnlColor(pnl), fontSize = 15.sp)
+                    TextButton(onClick = { confirm = p.symbol }) { Text("Exit", color = Down) }
+                }
+            }
+            HorizontalDivider()
+        }
+        if (closedToday.isNotEmpty()) item { Muted("  Closed today (${closedToday.size})", 12) }
+        items(closedToday.reversed()) { t ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(t.label, fontSize = 14.sp)
+                    Muted("${t.side} ${t.qty} · ${money(t.entry)} → ${money(t.exit)} · ${t.reason}", 11)
+                }
+                Text(signed(t.net), color = pnlColor(t.net))
+            }
+            HorizontalDivider()
+        }
+    }
+    confirm?.let { sym ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Exit ${state.positions[sym]?.label ?: sym}?") },
+            text = { Text("Closes the paper position at the latest price.") },
+            confirmButton = { TextButton(onClick = { onExit(sym); confirm = null }) { Text("Exit", color = Down) } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+// ───────── Account: funds, performance, settings ─────────
+@Composable
+fun AccountScreen(ctx: Context, state: EngineState, cfg: EngineConfig, ltp: Map<String, Double>, onReset: () -> Unit, onSaved: () -> Unit) {
+    val now = Instant.now().epochSecond
+    val engine = remember(cfg) { PaperEngine(cfg) }
+    val used = state.positions.values.sumOf { engine.marginUsed(it) }
+    val unreal = state.positions.values.sumOf { engine.unrealized(it, ltp[it.symbol], now) }
+    val realized = state.realized
+    val trades = state.trades
+    val wins = trades.filter { it.net > 0 }
+    val losses = trades.filter { it.net <= 0 }
+    val pf = if (losses.sumOf { it.net } < 0) wins.sumOf { it.net } / -losses.sumOf { it.net } else Double.NaN
+    var confirm by remember { mutableStateOf(false) }
+
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Muted("Available margin (virtual)", 13)
+        Text("₹ ${money(cfg.capital + realized - used)}", fontSize = 28.sp)
+        Spacer(Modifier.height(12.dp))
+        FundRow("Opening balance", cfg.capital)
+        FundRow("Realised P&L (all time)", realized, colored = true)
+        FundRow("Unrealised P&L", unreal, colored = true)
+        FundRow("Margin / funds used", used)
+        FundRow("Account value", cfg.capital + realized + unreal)
+        Spacer(Modifier.height(20.dp))
+        Text("Performance", fontWeight = FontWeight.Medium)
+        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+        StatRow("Trades", trades.size.toString())
+        StatRow("Win rate", if (trades.isEmpty()) "--" else "%.1f%%".format(wins.size * 100.0 / trades.size))
+        StatRow("Average win", if (wins.isEmpty()) "--" else money(wins.sumOf { it.net } / wins.size))
+        StatRow("Average loss", if (losses.isEmpty()) "--" else money(losses.sumOf { it.net } / losses.size))
+        StatRow("Profit factor", if (pf.isNaN()) "--" else "%.2f".format(pf))
+        for (prod in listOf("EQ" to "Shares", "FUT" to "Futures", "OPT" to "Options")) {
+            val t = trades.filter { it.product == prod.first }
+            if (t.isNotEmpty()) StatRow("${prod.second} P&L (${t.size} trades)", signed(t.sumOf { it.net }))
+        }
+        StatRow("Charges paid", money(trades.sumOf { it.costs }))
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) { Text("Reset paper account", color = Down) }
+        Spacer(Modifier.height(24.dp))
+        SettingsSection(ctx, cfg, onSaved)
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Reset paper account?") },
+            text = { Text("Deletes all paper positions, orders and trade history. This can't be undone.") },
+            confirmButton = { TextButton(onClick = { onReset(); confirm = false }) { Text("Reset", color = Down) } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun FundRow(label: String, value: Double, colored: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Muted(label, 14)
+        Spacer(Modifier.weight(1f))
+        Text(if (colored) signed(value) else money(value), color = if (colored) pnlColor(value) else Color.Unspecified)
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun StatRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Muted(label, 14); Spacer(Modifier.weight(1f)); Text(value)
+    }
+}
+
+@Composable
+private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit) {
+    var capital by remember(cfg) { mutableStateOf(cfg.capital.toLong().toString()) }
+    var risk by remember(cfg) { mutableStateOf(cfg.riskPct.toString()) }
+    var maxPos by remember(cfg) { mutableStateOf(cfg.maxPositions.toString()) }
+    var auto by remember(cfg) { mutableStateOf(cfg.autoTrade) }
+    var shorts by remember(cfg) { mutableStateOf(cfg.allowShorts) }
+    var mode by remember(cfg) { mutableStateOf(cfg.fnoMode) }
+    var futMargin by remember(cfg) { mutableStateOf(cfg.futMarginPct.toString()) }
+    var optBudget by remember(cfg) { mutableStateOf(cfg.optBudgetPct.toString()) }
+    var nSig by remember { mutableStateOf(Store.notifySignals(ctx)) }
+    var nTrade by remember { mutableStateOf(Store.notifyTrades(ctx)) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Text("Settings", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+    Spacer(Modifier.height(8.dp))
+    Text("Paper account", fontWeight = FontWeight.Medium)
+    NumberField("Virtual capital (₹)", capital) { capital = it }
+    NumberField("Risk per trade (% of capital)", risk) { risk = it }
+    NumberField("Max open positions", maxPos) { maxPos = it }
+    Spacer(Modifier.height(8.dp))
+    Text("Trading", fontWeight = FontWeight.Medium)
+    ToggleRow("Auto paper-trade on BUY / SELL signals", auto) { auto = it }
+    ToggleRow("Allow short trades (shares and futures)", shorts) { shorts = it }
+    Spacer(Modifier.height(8.dp))
+    Text("F&O", fontWeight = FontWeight.Medium)
+    Muted("How signals on F&O stocks are traded. Indices always use futures or options.", 12)
+    Spacer(Modifier.height(6.dp))
+    Segmented(listOf("EQ" to "Shares", "FUT" to "Futures", "OPT" to "Options"), mode) { mode = it }
+    Muted(
+        when (mode) {
+            "FUT" -> "BUY signal = buy 1+ lots of the near-month future; SELL = short it."
+            "OPT" -> "BUY signal = buy at-the-money CE; SELL signal = buy at-the-money PE. Premiums are estimates."
+            else -> "F&O stocks are traded as shares, like other stocks."
+        }, 12,
+    )
+    NumberField("Futures margin (% of contract value)", futMargin) { futMargin = it }
+    NumberField("Max option premium per trade (% of capital)", optBudget) { optBudget = it }
+    Spacer(Modifier.height(8.dp))
+    Text("Notifications", fontWeight = FontWeight.Medium)
+    ToggleRow("New BUY / SELL signals", nSig) { nSig = it }
+    ToggleRow("Paper trades (entries, exits, stops)", nTrade) { nTrade = it }
+    error?.let { Text(it, color = Down, fontSize = 13.sp) }
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = {
+            val c = capital.toDoubleOrNull(); val r = risk.toDoubleOrNull(); val m = maxPos.toIntOrNull()
+            val fm = futMargin.toDoubleOrNull(); val ob = optBudget.toDoubleOrNull()
+            error = when {
+                c == null || c < 10_000 -> "Capital must be at least ₹10,000"
+                r == null || r <= 0 || r > 10 -> "Risk must be between 0.1 and 10%"
+                m == null || m < 1 || m > 20 -> "Max positions must be 1 to 20"
+                fm == null || fm < 5 || fm > 100 -> "Futures margin must be 5 to 100%"
+                ob == null || ob <= 0 || ob > 20 -> "Option budget must be between 0.1 and 20%"
+                else -> null
+            }
+            if (error == null) {
+                Store.saveConfig(ctx, cfg.copy(capital = c!!, riskPct = r!!, maxPositions = m!!, autoTrade = auto,
+                    allowShorts = shorts, fnoMode = mode, futMarginPct = fm!!, optBudgetPct = ob!!))
+                Store.setNotify(ctx, nSig, nTrade)
+                onSaved()
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+    ) { Text("Save settings") }
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(onClick = { Store.setWatchlist(ctx, Store.DEFAULT_WATCHLIST); onSaved() }, modifier = Modifier.fillMaxWidth()) {
+        Text("Reset watchlist to default")
+    }
+    Spacer(Modifier.height(20.dp))
+    Text("How it works", fontWeight = FontWeight.Medium)
+    Muted(
+        "Signals use 15-minute candles: 6 checks (EMA 20/50, EMA 200, RSI, MACD, Supertrend, VWAP); 4 or more = BUY NOW or SELL NOW. " +
+            "Stop-loss 1.5×ATR and target 2× risk, measured on the stock or index price. No new trades after 2:45 PM; " +
+            "everything squares off at 3:15 PM. New trades stop for the day after a 2% loss.", 12,
+    )
+    Spacer(Modifier.height(8.dp))
+    Muted(
+        "F&O: lot sizes, expiries, strikes and previous-day option prices and OI come from NSE's daily F&O file. " +
+            "Futures use the stock price. Live option premiums are estimated (Black-Scholes with recent volatility) " +
+            "until a broker feed is connected, so real premiums will differ.", 12,
+    )
+    Spacer(Modifier.height(8.dp))
+    Muted(
+        "With the app closed, Android checks about every 15 minutes and may delay checks to save battery. " +
+            "For on-time checks, set this app's battery usage to Unrestricted in phone settings.", 12,
+    )
+    Spacer(Modifier.height(8.dp))
+    Muted("Prices: Yahoo Finance (may lag slightly). Paper trading only, no real orders. Not investment advice.", 12)
+    Spacer(Modifier.height(24.dp))
+}
+
+@Composable
+private fun NumberField(label: String, value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
