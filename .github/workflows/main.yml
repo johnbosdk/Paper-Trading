@@ -16,11 +16,9 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Build APK
         run: |
+          echo "Android SDK: $ANDROID_HOME"
           DIR=$(dirname "$(find . -maxdepth 2 -name gradlew | head -1)")
           cd "$DIR"
           chmod +x gradlew
