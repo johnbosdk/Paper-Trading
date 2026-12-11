@@ -88,6 +88,7 @@ fun TraderApp() {
     var tick by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var listIdx by rememberSaveable { mutableIntStateOf(1) }
     var openStock by rememberSaveable { mutableStateOf<String?>(null) }
 
     val say: (String) -> Unit = { m -> scope.launch { snack.showSnackbar(m) } }
@@ -150,7 +151,6 @@ fun TraderApp() {
     val ltp = remember(tick) { Store.ltp(ctx) }
     val state = remember(tick) { synchronized(Store.lock) { Store.state(ctx) } }
     val cfg = remember(tick) { Store.config(ctx) }
-    var listIdx by rememberSaveable { mutableIntStateOf(1) }
     val manualIdx = if (listIdx in Store.MANUAL_LISTS) listIdx else 1
     val watch = remember(tick, manualIdx) { Store.manualList(ctx, manualIdx) }
     val allWatch = remember(tick) { Store.allManual(ctx) }
