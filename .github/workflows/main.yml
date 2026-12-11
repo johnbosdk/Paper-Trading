@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,14 +21,21 @@ jobs:
 
       - name: Build APK
         run: |
-          echo "Android SDK: $ANDROID_HOME"
           DIR=$(dirname "$(find . -maxdepth 2 -name gradlew | head -1)")
           cd "$DIR"
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/BWS-Trader.apk"
 
-      - name: Upload APK
+      - name: Upload APK (Actions artifact)
         uses: actions/upload-artifact@v4
         with:
           name: BWS-Trader-APK
-          path: "**/app/build/outputs/apk/debug/app-debug.apk"
+          path: BWS-Trader.apk
+
+      - name: Publish APK as a Release (shows on the repo home page)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: BWS Trader build ${{ github.run_number }}
+          files: BWS-Trader.apk
