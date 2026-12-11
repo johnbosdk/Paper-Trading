@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.bws.trader.data.Actions
+import com.bws.trader.data.AutoLists
 import com.bws.trader.data.Market
 import com.bws.trader.data.Notifier
 import com.bws.trader.data.NseFno
@@ -90,6 +91,18 @@ fun TraderApp() {
     var openStock by rememberSaveable { mutableStateOf<String?>(null) }
 
     val say: (String) -> Unit = { m -> scope.launch { snack.showSnackbar(m) } }
+    var scanBusy by remember { mutableStateOf(false) }
+    val scan: (Boolean) -> Unit = { force ->
+        if (!scanBusy) {
+            scanBusy = true
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) { runCatching { AutoLists.scanIfDue(ctx, force) }.getOrElse { "Scan failed: ${it.message}" } }
+                scanBusy = false
+                tick++
+                if (force && msg != null) say(msg)
+            }
+        }
+    }
     val refresh: () -> Unit = {
         if (!busy) {
             busy = true
@@ -97,6 +110,7 @@ fun TraderApp() {
                 withContext(Dispatchers.IO) { runCatching { Runner.runCycle(ctx) } }
                 busy = false
                 tick++
+                scan(false)
             }
         }
     }
@@ -127,7 +141,8 @@ fun TraderApp() {
         refresh()
         while (true) {
             delay(60_000)
-            if (Market.isOpen(Instant.now().epochSecond)) refresh() else tick++
+            val t = Instant.now().epochSecond
+            if (Market.isOpen(t) || (listIdx == 6 && Market.isCommodityOpen(t))) refresh() else tick++
         }
     }
 
@@ -135,27 +150,36 @@ fun TraderApp() {
     val ltp = remember(tick) { Store.ltp(ctx) }
     val state = remember(tick) { synchronized(Store.lock) { Store.state(ctx) } }
     val cfg = remember(tick) { Store.config(ctx) }
-    val watch = remember(tick) { Store.watchlist(ctx) }
+    var listIdx by rememberSaveable { mutableIntStateOf(1) }
+    val manualIdx = if (listIdx in Store.MANUAL_LISTS) listIdx else 1
+    val watch = remember(tick, manualIdx) { Store.manualList(ctx, manualIdx) }
+    val allWatch = remember(tick) { Store.allManual(ctx) }
+    val scanResult = remember(tick) { Store.scanResult(ctx) }
+    val scanOn = remember(tick) { Store.scanOn(ctx) }
+    var openProduct by rememberSaveable { mutableStateOf<String?>(null) }
     val status = remember(tick) { Store.status(ctx) }
     val fno = remember(tick) { Store.fno(ctx) }
     val equities = remember(tick) { Store.equities(ctx) }
 
     val stock = openStock
     if (stock != null) {
-        BackHandler { openStock = null }
+        BackHandler { openStock = null; openProduct = null }
         StockScreen(
             symbol = stock, row = signals.find { it.symbol == stock }, ltp = ltp[stock],
             position = state.positions[stock], fno = fno?.items?.get(stock), cfg = cfg, snack = snack,
+            initialProduct = openProduct,
             suggestedSize = { side, product -> Actions.suggestedSize(ctx, stock, side, product) },
             contractFor = { side, product, spot -> Actions.contractFor(ctx, stock, side, product, spot) },
-            onBack = { openStock = null },
+            onBack = { openStock = null; openProduct = null },
             onOrder = { side, size, product -> say(Actions.order(ctx, stock, side, size, product)); tick++ },
             onExit = { say(Actions.exit(ctx, stock)); tick++ },
-            inWatch = stock in watch,
+            inWatch = stock in allWatch,
             onToggleWatch = {
-                if (stock in watch) { Store.setWatchlist(ctx, watch - stock); say("$stock removed from watchlist") }
-                else if (watch.size >= WATCHLIST_MAX) say("Watchlist is full ($WATCHLIST_MAX)")
-                else { Store.setWatchlist(ctx, watch + stock); refresh(); say("$stock added to watchlist") }
+                if (stock in allWatch) {
+                    Store.MANUAL_LISTS.forEach { i -> Store.setManualList(ctx, i, Store.manualList(ctx, i) - stock) }
+                    say("$stock removed from your lists")
+                } else if (watch.size >= WATCHLIST_MAX) say("List ${manualIdx} is full ($WATCHLIST_MAX)")
+                else { Store.setManualList(ctx, manualIdx, watch + stock); refresh(); say("$stock added to list $manualIdx") }
                 tick++
             },
         )
@@ -182,16 +206,26 @@ fun TraderApp() {
             Column(Modifier.padding(pad).fillMaxSize()) {
                 Header(tabs[tab].label, status, busy, refresh)
                 when (tab) {
-                    0 -> WatchlistScreen(watch, signals, ltp, state.positions.keys, fno, equities,
-                        onOpen = { openStock = it },
-                        onAdd = { s -> Store.setWatchlist(ctx, watch + s); tick++; refresh(); say("$s added to watchlist") })
+                    0 -> Column {
+                        ListSelector(listIdx) { listIdx = it }
+                        when (listIdx) {
+                            6 -> CommodityScreen(signals, ltp, onOpen = { s -> openProduct = null; openStock = s })
+                            2, 3 -> AutoListScreen(scanResult, options = listIdx == 3, scanning = scanBusy || AutoLists.scanning,
+                                scanOn = scanOn, ltp = ltp,
+                                onOpen = { s -> openProduct = if (listIdx == 3) "OPT" else null; openStock = s },
+                                onScanNow = { scan(true) })
+                            else -> WatchlistScreen(watch, signals, ltp, state.positions.keys, fno, equities,
+                                onOpen = { openStock = it },
+                                onAdd = { s -> Store.setManualList(ctx, manualIdx, watch + s); tick++; refresh(); say("$s added to list $manualIdx") })
+                        }
+                    }
                     1 -> FnoScreen(fno, watch, fnoBusy,
                         onUpdate = { updateFno(true) },
                         onOpen = { openStock = it },
                         onToggleWatch = { s ->
-                            if (s in watch) Store.setWatchlist(ctx, watch - s)
-                            else if (watch.size >= WATCHLIST_MAX) say("Watchlist is full ($WATCHLIST_MAX)")
-                            else { Store.setWatchlist(ctx, watch + s); refresh() }
+                            if (s in watch) Store.setManualList(ctx, manualIdx, watch - s)
+                            else if (watch.size >= WATCHLIST_MAX) say("List $manualIdx is full ($WATCHLIST_MAX)")
+                            else { Store.setManualList(ctx, manualIdx, watch + s); refresh(); say("$s added to list $manualIdx") }
                             tick++
                         })
                     2 -> OrdersScreen(state.orders)

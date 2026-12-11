@@ -39,6 +39,8 @@ object Actions {
             val st = Store.state(ctx)
             val engine = PaperEngine(Store.config(ctx))
             engine.startDay(st, now)
+            if (com.bws.trader.core.Commodities.isCommodity(symbol))
+                return "Commodities are signals-only for now. Paper trading them needs real MCX prices (a broker connection)."
             val row = rowFor(ctx, symbol) ?: return "No price yet for $symbol. Open its chart or tap refresh first."
             val spot = Store.ltp(ctx)[symbol] ?: row.close
             val held = st.positions[symbol]

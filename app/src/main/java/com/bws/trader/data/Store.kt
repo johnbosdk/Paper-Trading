@@ -9,7 +9,9 @@ import com.bws.trader.core.EquityParser
 import com.bws.trader.core.FnoData
 import com.bws.trader.core.FnoUnderlying
 import com.bws.trader.core.Order
+import com.bws.trader.core.IndexListParser
 import com.bws.trader.core.Position
+import com.bws.trader.core.ScanHit
 import com.bws.trader.core.SignalRow
 import com.bws.trader.core.Trade
 import org.json.JSONArray
@@ -37,6 +39,66 @@ object Store {
     fun setWatchlist(ctx: Context, list: List<String>) {
         p(ctx).edit().putString("watchlist", list.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct().joinToString(",")).apply()
     }
+
+    /** Manual lists: 1 = My list, 4 and 5 = extra lists. (2 and 3 are the automatic BUY lists.) */
+    val MANUAL_LISTS = listOf(1, 4, 5)
+
+    fun manualList(ctx: Context, idx: Int): List<String> {
+        if (idx == 1) return watchlist(ctx)
+        val raw = p(ctx).getString("watchlist$idx", "") ?: ""
+        return raw.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    fun setManualList(ctx: Context, idx: Int, list: List<String>) {
+        if (idx == 1) { setWatchlist(ctx, list); return }
+        p(ctx).edit().putString("watchlist$idx", list.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct().joinToString(",")).apply()
+    }
+
+    /** Every stock in any manual list (these get live signals and auto paper-trades). */
+    fun allManual(ctx: Context): List<String> = MANUAL_LISTS.flatMap { manualList(ctx, it) }.distinct()
+
+    // ── Automatic BUY lists (scanner) ──
+    fun scanOn(ctx: Context) = p(ctx).getBoolean("scanOn", true)
+    fun scanUniverse(ctx: Context) = p(ctx).getString("scanUniverse", "NIFTY200") ?: "NIFTY200"
+    fun setScan(ctx: Context, on: Boolean, universe: String) =
+        p(ctx).edit().putBoolean("scanOn", on).putString("scanUniverse", universe).apply()
+    fun lastScanKey(ctx: Context) = p(ctx).getString("lastScanKey", "") ?: ""
+    fun setLastScanKey(ctx: Context, k: String) = p(ctx).edit().putString("lastScanKey", k).apply()
+
+    class ScanResult(val time: Long, val scanned: Int, val universe: String, val stocks: List<ScanHit>, val options: List<ScanHit>)
+
+    fun scanResult(ctx: Context): ScanResult? {
+        val raw = p(ctx).getString("scanResult", null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            fun hits(a: JSONArray) = (0 until a.length()).map { i ->
+                val x = a.getJSONObject(i)
+                ScanHit(x.getString("s"), x.getString("a"), x.getLong("t"), x.getDouble("c"), x.getDouble("pc"), x.getInt("b"),
+                    x.getDouble("r"), x.getDouble("sl"), x.getDouble("tp"), x.getBoolean("f"), x.optString("ol", ""),
+                    x.optDouble("op", 0.0), x.optInt("lot", 0))
+            }
+            ScanResult(o.getLong("time"), o.getInt("n"), o.optString("u", ""), hits(o.getJSONArray("stocks")), hits(o.getJSONArray("options")))
+        }.getOrNull()
+    }
+
+    fun saveScanResult(ctx: Context, r: ScanResult) {
+        fun arr(l: List<ScanHit>) = JSONArray().also { a ->
+            l.forEach { h ->
+                a.put(JSONObject().put("s", h.symbol).put("a", h.action).put("t", h.signalTime).put("c", h.close)
+                    .put("pc", h.prevClose).put("b", h.bull).put("r", safe(h.rsi)).put("sl", safe(h.stop)).put("tp", safe(h.target))
+                    .put("f", h.isFno).put("ol", h.optLabel).put("op", safe(h.optPremium)).put("lot", h.lotSize))
+            }
+        }
+        val o = JSONObject().put("time", r.time).put("n", r.scanned).put("u", r.universe)
+            .put("stocks", arr(r.stocks)).put("options", arr(r.options))
+        p(ctx).edit().putString("scanResult", o.toString()).apply()
+    }
+
+    // NSE index constituents (Nifty 100 / 200 / 500), kept as files
+    fun indexFile(ctx: Context, universe: String) = File(ctx.applicationContext.filesDir, "${universe.lowercase()}.csv")
+
+    fun indexList(ctx: Context, universe: String): List<String> =
+        runCatching { indexFile(ctx, universe).takeIf { it.exists() }?.readText()?.let { IndexListParser.parse(it) } }.getOrNull().orEmpty()
 
     // ── Settings ──
     fun config(ctx: Context): EngineConfig {

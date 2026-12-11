@@ -512,6 +512,8 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     var mode by remember(cfg) { mutableStateOf(cfg.fnoMode) }
     var futMargin by remember(cfg) { mutableStateOf(cfg.futMarginPct.toString()) }
     var optBudget by remember(cfg) { mutableStateOf(cfg.optBudgetPct.toString()) }
+    var scanOn by remember { mutableStateOf(Store.scanOn(ctx)) }
+    var universe by remember { mutableStateOf(Store.scanUniverse(ctx)) }
     var nSig by remember { mutableStateOf(Store.notifySignals(ctx)) }
     var nTrade by remember { mutableStateOf(Store.notifyTrades(ctx)) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -541,6 +543,19 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     NumberField("Futures margin (% of contract value)", futMargin) { futMargin = it }
     NumberField("Max option premium per trade (% of capital)", optBudget) { optBudget = it }
     Spacer(Modifier.height(8.dp))
+    Text("Automatic lists 2 and 3", fontWeight = FontWeight.Medium)
+    ToggleRow("Scan for BUY signals every 15 minutes", scanOn) { scanOn = it }
+    Muted("List 2 scans this index; list 3 scans all F&O stocks + NIFTY and BANKNIFTY.", 12)
+    Spacer(Modifier.height(6.dp))
+    Segmented(listOf("NIFTY100" to "Nifty 100", "NIFTY200" to "Nifty 200", "NIFTY500" to "Nifty 500"), universe) { universe = it }
+    Muted(
+        when (universe) {
+            "NIFTY500" -> "About 550 stocks per scan, roughly 10 MB each time. Best on Wi-Fi."
+            "NIFTY100" -> "About 220 stocks per scan, roughly 4 MB each time."
+            else -> "About 250 stocks per scan, roughly 5 MB each time."
+        }, 12,
+    )
+    Spacer(Modifier.height(8.dp))
     Text("Notifications", fontWeight = FontWeight.Medium)
     ToggleRow("New BUY / SELL signals", nSig) { nSig = it }
     ToggleRow("Paper trades (entries, exits, stops)", nTrade) { nTrade = it }
@@ -562,6 +577,8 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
                 Store.saveConfig(ctx, cfg.copy(capital = c!!, riskPct = r!!, maxPositions = m!!, autoTrade = auto,
                     allowShorts = shorts, fnoMode = mode, futMarginPct = fm!!, optBudgetPct = ob!!))
                 Store.setNotify(ctx, nSig, nTrade)
+                if (universe != Store.scanUniverse(ctx)) Store.setLastScanKey(ctx, "")   // rescan with the new list
+                Store.setScan(ctx, scanOn, universe)
                 onSaved()
             }
         },

@@ -195,6 +195,7 @@ fun isIndexSymbol(s: String) = s in INDEX_SYMBOLS
 object ContractPicker {
     /** Product for automatic trades: F&O mode applies to F&O names only; indices can't be bought as shares. */
     fun autoProduct(u: FnoUnderlying?, symbol: String, mode: String): String = when {
+        Commodities.isCommodity(symbol) -> "NONE"       // commodities are signals-only for now
         u == null -> if (isIndexSymbol(symbol)) "NONE" else "EQ"
         mode == "EQ" && u.isIndex -> "FUT"
         else -> mode
@@ -202,7 +203,7 @@ object ContractPicker {
 
     fun pick(
         u: FnoUnderlying?, symbol: String, product: String, spotSide: String, spot: Double, sigma: Double, today: LocalDate,
-    ): Contract? = when (product) {
+    ): Contract? = if (Commodities.isCommodity(symbol)) null else when (product) {
         "EQ" -> if (u?.isIndex == true || isIndexSymbol(symbol)) null else Contract()
         "FUT" -> u?.let { x -> Pricing.nextExpiry(x.futExpiries, today)?.let { Contract("FUT", x.lotSize, expiry = it) } }
         "OPT" -> u?.let { x ->

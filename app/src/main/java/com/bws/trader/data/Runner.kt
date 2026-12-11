@@ -20,11 +20,15 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.bws.trader.R
 import com.bws.trader.core.Candle
+import com.bws.trader.core.Commodities
 import com.bws.trader.core.ContractPicker
 import com.bws.trader.core.IST
 import com.bws.trader.core.Indicators
 import com.bws.trader.core.PaperEngine
 import com.bws.trader.core.Pricing
+import com.bws.trader.core.ScanHit
+import com.bws.trader.core.Scanner
+import com.bws.trader.core.contractLabel
 import com.bws.trader.core.Rules
 import com.bws.trader.core.localDate
 import com.bws.trader.core.minuteOfDay
@@ -44,6 +48,8 @@ object Market {
         return d != DayOfWeek.SATURDAY && d != DayOfWeek.SUNDAY
     }
     fun isOpen(now: Long) = isTradingDay(now) && minuteOfDay(now) in OPEN until CLOSE
+    /** MCX commodity session (approx. 9:00 AM - 11:30 PM, Mon-Fri). */
+    fun isCommodityOpen(now: Long) = isTradingDay(now) && minuteOfDay(now) in 9 * 60 until 23 * 60 + 30
 }
 
 /** Fetch prices -> signals -> paper trades -> notifications. Used by the app and the background worker. */
@@ -57,7 +63,7 @@ object Runner {
         val now = Instant.now().epochSecond
         // Watchlist plus anything held, so stop-losses are watched even after a stock leaves the watchlist.
         val held = synchronized(Store.lock) { Store.state(ctx).positions.keys.toList() }
-        val symbols = (Store.watchlist(ctx) + held).distinct()
+        val symbols = (Store.allManual(ctx) + held + Commodities.ALL.map { it.symbol }).distinct()
         val quotes = ConcurrentHashMap<String, Quote>()
         val pool = Executors.newFixedThreadPool(6)
         try {
@@ -76,9 +82,12 @@ object Runner {
         }
 
         val rules = Rules()
-        val data = quotes.mapValues { it.value.candles }.filterValues { it.size > rules.long }
-        data.forEach { (s, c) -> candleCache[s] = c }
-        val rows = data.map { (s, c) -> Indicators.snapshot(s, c, rules) }
+        val all = quotes.mapValues { it.value.candles }.filterValues { it.size > rules.long }
+        all.forEach { (s, c) -> candleCache[s] = c }
+        val rows = all.map { (s, c) -> Indicators.snapshot(s, c, rules) }
+        // Paper trading and NSE timing use NSE symbols only; commodities are signals-only.
+        val data = all.filterKeys { !Commodities.isCommodity(it) }
+        val nseRows = rows.filter { !Commodities.isCommodity(it.symbol) }
         val ltp = quotes.mapValues { it.value.ltp }
 
         val alerts = mutableListOf<Pair<String, String>>()
@@ -89,7 +98,7 @@ object Runner {
             val cfg = Store.config(ctx)
             val engine = PaperEngine(cfg, rules)
             engine.startDay(st, now)
-            val newest = rows.maxOfOrNull { it.barTime } ?: 0L
+            val newest = nseRows.maxOfOrNull { it.barTime } ?: 0L
             val mod = minuteOfDay(now)
             val today = localDate(now)
             if (Market.isOpen(now) && newest > Store.lastBar(ctx) && localDate(newest) == today) {
@@ -101,7 +110,7 @@ object Runner {
                     ContractPicker.pick(u, sym, product, side, spot, sigmas[sym] ?: 0.25, localDate(t))
                 }
                 if (Store.notifySignals(ctx)) {
-                    rows.filter { it.newSignal && it.barTime == newest }.forEach { r ->
+                    nseRows.filter { it.newSignal && it.barTime == newest }.forEach { r ->
                         alerts += (if (r.signal == 1) "BUY NOW" else "SELL NOW") + " · ${r.symbol}" to
                             "Price ${PaperEngine.fmt(r.close)}  SL ${PaperEngine.fmt(r.stop)}  TGT ${PaperEngine.fmt(r.target)}"
                     }
@@ -122,6 +131,79 @@ object Runner {
             (if (failed > 0) " · $failed failed" else "")
         Store.setStatus(ctx, msg)
         return msg
+    }
+}
+
+/** Fills the automatic lists 2 (BUY now: stocks) and 3 (BUY now: options) once per 15-minute candle. */
+object AutoLists {
+    @Volatile var scanning = false
+        private set
+    private val lock = Any()
+    private val names = mapOf("NIFTY100" to "Nifty 100", "NIFTY200" to "Nifty 200", "NIFTY500" to "Nifty 500")
+
+    /** Which scan this moment belongs to: one per closed candle while open, one per day otherwise. */
+    private fun scanKey(now: Long): String {
+        val z = Instant.ofEpochSecond(now).atZone(IST)
+        val mod = minuteOfDay(now)
+        return if (Market.isTradingDay(now) && mod >= Market.OPEN + 15 && mod < Market.CLOSE) {
+            val slot = Market.OPEN + ((mod - Market.OPEN) / 15) * 15
+            "${z.toLocalDate()}-$slot"
+        } else "closed-${z.toLocalDate()}-${if (mod >= Market.CLOSE) "pm" else "am"}"
+    }
+
+    /** Returns a status message, or null if nothing was due. force = the Scan now button. */
+    fun scanIfDue(ctx: Context, force: Boolean = false): String? {
+        if (!force && !Store.scanOn(ctx)) return null
+        val now = Instant.now().epochSecond
+        val key = scanKey(now)
+        if (!force && Store.lastScanKey(ctx) == key) return null
+        synchronized(lock) {
+            if (!force && Store.lastScanKey(ctx) == key) return null
+            scanning = true
+            try {
+                val universe = Store.scanUniverse(ctx)
+                val indexSyms = runCatching { NseFno.ensureIndexList(ctx, universe) }.getOrDefault(emptyList())
+                val fno = Store.fno(ctx)
+                val fnoSyms = fno?.items?.values?.filter { !it.isIndex || it.symbol == "NIFTY" || it.symbol == "BANKNIFTY" }
+                    ?.map { it.symbol }.orEmpty()
+                val stockUniverse = indexSyms.ifEmpty { Store.allManual(ctx).filter { !com.bws.trader.core.isIndexSymbol(it) } }
+                val all = (stockUniverse + fnoSyms).distinct()
+                if (all.isEmpty()) return "Scanner: no stock list yet (NSE download failed). Try again on Wi-Fi."
+
+                val candles = ConcurrentHashMap<String, List<Candle>>()
+                val pool = Executors.newFixedThreadPool(8)
+                try {
+                    all.map { s -> pool.submit(Runnable { runCatching { candles[s] = Yahoo.quote(s, now).candles } }) }.forEach { it.get() }
+                } finally {
+                    pool.shutdown()
+                }
+                candles.forEach { (s, c) -> if (c.size > 200) Runner.candleCache[s] = c }
+
+                val today = localDate(now)
+                val stockSet = stockUniverse.toSet()
+                val stocks = mutableListOf<ScanHit>()
+                val options = mutableListOf<ScanHit>()
+                for ((sym, c) in candles) {
+                    val u = fno?.items?.get(sym)
+                    val hit = Scanner.buyHit(sym, c, isFno = u != null) ?: continue
+                    if (sym in stockSet && u?.isIndex != true) stocks += hit
+                    if (u != null) {
+                        val ce = ContractPicker.pick(u, sym, "OPT", "LONG", hit.close, Pricing.historicalVol(c), today)
+                        options += if (ce != null) hit.copy(optLabel = contractLabel(sym, ce),
+                            optPremium = Pricing.optionPrice(ce, hit.close, now), lotSize = u.lotSize) else hit
+                    }
+                }
+                val order = compareBy<ScanHit>({ if (it.action == "BUY NOW") 0 else 1 }, { -it.signalTime }, { it.symbol })
+                val universeName = names[universe] ?: universe
+                Store.saveScanResult(ctx, Store.ScanResult(now, candles.size,
+                    if (indexSyms.isEmpty()) "your lists + F&O" else "$universeName + F&O",
+                    stocks.sortedWith(order), options.sortedWith(order)))
+                Store.setLastScanKey(ctx, key)
+                return "Scanned ${candles.size} stocks: ${stocks.size} stock BUYs, ${options.size} F&O BUYs"
+            } finally {
+                scanning = false
+            }
+        }
     }
 }
 
@@ -167,6 +249,7 @@ class TradeWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         if (!Market.isTradingDay(now) || mod < Market.OPEN || mod > Market.CLOSE + 20) return Result.success()
         return try {
             Runner.runCycle(applicationContext)
+            AutoLists.scanIfDue(applicationContext)
             Result.success()
         } catch (_: Exception) {
             Result.retry()

@@ -41,11 +41,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bws.trader.core.Candle
+import com.bws.trader.core.Commodities
 import com.bws.trader.core.Contract
 import com.bws.trader.core.EngineConfig
 import com.bws.trader.core.FnoUnderlying
@@ -70,7 +72,7 @@ import kotlin.math.min
 @Composable
 fun StockScreen(
     symbol: String, row: SignalRow?, ltp: Double?, position: Position?, fno: FnoUnderlying?, cfg: EngineConfig,
-    snack: SnackbarHostState,
+    snack: SnackbarHostState, initialProduct: String? = null,
     suggestedSize: (spotSide: String, product: String) -> Int,
     contractFor: (spotSide: String, product: String, spot: Double) -> Pair<Contract?, String?>,
     onBack: () -> Unit, onOrder: (spotSide: String, size: Int, product: String) -> Unit,
@@ -84,10 +86,12 @@ fun StockScreen(
         }
     }
     val isIndex = fno?.isIndex == true || isIndexSymbol(symbol)
+    val commodity = Commodities.get(symbol)
     var product by remember(symbol) {
         mutableStateOf(
             when {
                 fno == null -> "EQ"
+                initialProduct != null -> initialProduct
                 isIndex -> if (cfg.fnoMode == "EQ") "FUT" else cfg.fnoMode
                 else -> cfg.fnoMode
             },
@@ -124,19 +128,33 @@ fun StockScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                 Column(Modifier.weight(1f)) {
-                    Text(symbol, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                    Muted("${if (isIndex) "INDEX" else "NSE"}${if (fno != null) " · F&O · lot ${fno.lotSize}" else ""} · 15 min candles", 11)
+                    Text(commodity?.name ?: symbol, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                    if (commodity != null) Muted("Global futures (${commodity.yahoo}) · ${commodity.unit} · signals only", 11)
+                    else Muted("${if (isIndex) "INDEX" else "NSE"}${if (fno != null) " · F&O · lot ${fno.lotSize}" else ""} · 15 min candles", 11)
                 }
                 TextButton(onClick = onToggleWatch) {
                     if (inWatch) Text("Remove", color = Down) else Text("+ Watchlist", color = Accent)
                 }
             }
             Column(Modifier.padding(horizontal = 16.dp)) {
-                Text(money(price), fontSize = 30.sp, color = pnlColor(chg))
+                Text((if (commodity != null) "$ " else "") + money(price), fontSize = 30.sp, color = pnlColor(chg))
+                if (commodity != null) Muted("MCX follows this price's direction; the MCX rupee price differs (currency and duty).", 11)
                 Muted("${signed(chg)} (${signed(pct)}%) today", 13)
                 Spacer(Modifier.height(12.dp))
+                val ctx = LocalContext.current
+                var chartView by remember(symbol) { mutableStateOf("APP") }
+                Segmented(listOf("APP" to "Signals chart", "TV" to "TradingView"), chartView) { chartView = it }
+                Spacer(Modifier.height(8.dp))
                 val c = candles
-                if (c == null || c.size < 30) {
+                if (chartView == "TV") {
+                    TradingViewChart(symbol)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Muted("TradingView chart · NSE data may be delayed · BUY/SELL markers are on Signals chart", 11)
+                    }
+                    TextButton(onClick = { runCatching { openInTradingView(ctx, symbol) } }) {
+                        Text("Open in TradingView app (add the BWS indicator there)", color = Accent, fontSize = 13.sp)
+                    }
+                } else if (c == null || c.size < 30) {
                     Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
                         Muted(if (c == null) "Loading chart…" else "Not enough data for a chart", 13)
                     }

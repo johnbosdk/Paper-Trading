@@ -3,6 +3,7 @@ package com.bws.trader.data
 import android.content.Context
 import com.bws.trader.core.EquityParser
 import com.bws.trader.core.FnoParser
+import com.bws.trader.core.IndexListParser
 import com.bws.trader.core.IST
 import java.io.ByteArrayInputStream
 import java.net.CookieHandler
@@ -97,6 +98,28 @@ object NseFno {
             }
         }
         return "Couldn't download the NSE stock list ($last). Try again later or on Wi-Fi."
+    }
+
+    /** Downloads an NSE index's constituents (NIFTY100 / NIFTY200 / NIFTY500) if missing or older than 7 days. */
+    fun ensureIndexList(ctx: Context, universe: String): List<String> {
+        val f = Store.indexFile(ctx, universe)
+        val fresh = f.exists() && System.currentTimeMillis() - f.lastModified() < 7L * 86_400_000
+        if (!fresh) {
+            if (CookieHandler.getDefault() == null) CookieHandler.setDefault(CookieManager())
+            runCatching { get("https://www.nseindia.com/") }
+            val name = "ind_${universe.lowercase()}list.csv"
+            for (base in listOf("https://nsearchives.nseindia.com/content/indices/", "https://archives.nseindia.com/content/indices/")) {
+                val ok = runCatching {
+                    val (code, bytes) = get(base + name)
+                    if (code == 200 && bytes.isNotEmpty()) {
+                        val text = bytes.toString(Charsets.UTF_8)
+                        if (IndexListParser.parse(text).size >= 50) { f.writeText(text); true } else false
+                    } else false
+                }.getOrDefault(false)
+                if (ok) break
+            }
+        }
+        return Store.indexList(ctx, universe)
     }
 
     /** True if the saved stock list is missing or more than 7 days old. */

@@ -20,12 +20,14 @@ object Yahoo {
 
     /** Yahoo ticker for an NSE symbol. Only NIFTY and BANKNIFTY index prices are available from Yahoo. */
     fun ticker(symbol: String) = when (symbol) {
+        in com.bws.trader.core.Commodities.ALL.map { it.symbol } -> com.bws.trader.core.Commodities.get(symbol)!!.yahoo
         "NIFTY" -> "^NSEI"
         "BANKNIFTY" -> "^NSEBANK"
         else -> "$symbol.NS"
     }
 
-    fun quote(symbol: String, nowSec: Long, range: String = "60d"): Quote {
+    /** 20 days of 15-min candles (~13 sessions, 300+ candles): enough for the 200-EMA and light on data. */
+    fun quote(symbol: String, nowSec: Long, range: String = "20d"): Quote {
         val enc = URLEncoder.encode(ticker(symbol), "UTF-8")
         val url = URL("https://query1.finance.yahoo.com/v8/finance/chart/$enc?range=$range&interval=15m&includePrePost=false")
         val conn = url.openConnection() as HttpURLConnection

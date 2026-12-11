@@ -1,0 +1,171 @@
+package com.bws.trader.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bws.trader.core.Commodities
+import com.bws.trader.core.ScanHit
+import com.bws.trader.core.SignalRow
+import com.bws.trader.data.Store
+
+/** Kite-style numbered list tabs: 1, 4, 5 are yours; 2 and 3 fill themselves. */
+val LIST_NAMES = linkedMapOf(
+    1 to "1 · My list",
+    2 to "2 · Buy now: Stocks",
+    3 to "3 · Buy now: Options",
+    4 to "4 · List 4",
+    5 to "5 · List 5",
+    6 to "6 · Commodities ⚡",
+)
+
+@Composable
+fun ListSelector(selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LIST_NAMES.forEach { (idx, name) ->
+            val on = idx == selected
+            val auto = idx == 2 || idx == 3 || idx == 6
+            Box(
+                Modifier
+                    .border(1.dp, if (on) Accent else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                    .background(if (on) Accent.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(16.dp))
+                    .clickable { onSelect(idx) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(name + if (auto) " ⚡" else "", fontSize = 13.sp, color = if (on) Accent else Color.Unspecified)
+            }
+        }
+    }
+    HorizontalDivider()
+}
+
+/** Automatic BUY lists. options = list 3 (F&O names with a suggested CE to buy). */
+@Composable
+fun AutoListScreen(
+    result: Store.ScanResult?, options: Boolean, scanning: Boolean, scanOn: Boolean,
+    ltp: Map<String, Double>, onOpen: (String) -> Unit, onScanNow: () -> Unit,
+) {
+    val hits = if (options) result?.options.orEmpty() else result?.stocks.orEmpty()
+    Column {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (options) "F&O stocks with a fresh BUY signal" else "Stocks with a fresh BUY signal",
+                    fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                )
+                Muted(
+                    when {
+                        scanning -> "Scanning now…"
+                        result == null -> if (scanOn) "First scan starts after the next refresh" else "Scanner is off (Account > Settings)"
+                        else -> "Updated ${hhmm(result.time)} · ${result.scanned} scanned · ${result.universe} · updates every 15 min"
+                    }, 11,
+                )
+            }
+            if (scanning) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            else OutlinedButton(onClick = onScanNow) { Text("Scan now") }
+        }
+        HorizontalDivider()
+        if (hits.isEmpty()) {
+            EmptyState(
+                if (result == null) "No scan yet."
+                else "No BUY signals in the latest session right now. This list fills itself as signals fire.",
+            )
+        } else {
+            LazyColumn {
+                items(hits, key = { (if (options) "o_" else "s_") + it.symbol }) { h ->
+                    val price = ltp[h.symbol] ?: h.close
+                    val pct = if (h.prevClose > 0) (price / h.prevClose - 1) * 100 else h.changePct
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpen(h.symbol) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(h.symbol, fontSize = 15.sp)
+                                ActionChip(h.action)
+                                if (h.isFno && !options) Chip("F&O", Color(0xFF8E5BD8))
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Muted("BUY at ${hhmm(h.signalTime)} · ${h.bull}/6 bull · RSI ${"%.0f".format(h.rsi)} · SL ${money(h.stop)}", 11)
+                            if (options && h.optLabel.isNotEmpty()) {
+                                Muted("Buy ${h.optLabel.substringAfter(' ')} ≈ ${money(h.optPremium)} (est.) · lot ${h.lotSize} · ₹${money(h.optPremium * h.lotSize)}/lot", 11)
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(money(price), fontSize = 15.sp, color = pnlColor(pct))
+                            Muted("${signed(pct)}%", 11)
+                        }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+/** List 6: global commodity futures that MCX follows (USD prices), with live signals. Signals only. */
+@Composable
+fun CommodityScreen(signals: List<SignalRow>, ltp: Map<String, Double>, onOpen: (String) -> Unit) {
+    val bySym = signals.associateBy { it.symbol }
+    Column {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text("Commodities (global futures that MCX follows)", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Muted("Prices in US dollars from COMEX / NYMEX; MCX rupee prices differ. Signals only, no paper trades.", 11)
+        }
+        HorizontalDivider()
+        LazyColumn {
+            items(Commodities.ALL, key = { it.symbol }) { c ->
+                val r = bySym[c.symbol]
+                val price = ltp[c.symbol] ?: r?.close
+                val pct = if (r != null && r.prevClose > 0 && price != null) (price / r.prevClose - 1) * 100 else 0.0
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(c.symbol) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(c.name, fontSize = 15.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Muted(c.unit, 10)
+                            if (r == null) Chip("NO DATA", Color.Gray)
+                            else ActionChip(r.action.ifEmpty { when (r.signal) { 1 -> "BUY NOW"; -1 -> "SELL NOW"; else -> "WAIT" } })
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(if (price == null) "--" else "$ " + money(price), fontSize = 15.sp, color = pnlColor(pct))
+                        Muted("${signed(pct)}%", 11)
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+}

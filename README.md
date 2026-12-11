@@ -43,6 +43,19 @@ If the run shows a red cross, open it, copy the error text, and send it to Claud
 - Stop-loss 1.5 x ATR, target 2 x risk, 1% risk per trade, max 5 positions, no new trades after 2:45 PM,
   square-off at 3:15 PM, stops for the day after a 2% loss. Costs and slippage included.
 
+## Multiple watchlists
+- Tabs at the top of the Watchlist: **1 My list**, **2 Buy now: Stocks ⚡**, **3 Buy now: Options ⚡**, **4** and **5** (your extra lists).
+- Lists 2 and 3 fill themselves after every 15-minute candle (also in the background): every stock where a BUY signal
+  fired in the latest session and is still in force. List 2 scans the Nifty 200 (or 100 / 500 in Settings);
+  list 3 scans all F&O stocks plus NIFTY and BANKNIFTY and suggests the at-the-money CE to buy (estimated premium).
+- Each scan downloads roughly 4-10 MB, so Wi-Fi is best. Turn it off in Account > Settings.
+
+## List 6: Commodities
+- Gold, silver, crude oil, natural gas, copper and aluminium with live BUY / HOLD / SELL signals and charts.
+- Prices are the global futures MCX follows (COMEX / NYMEX, in US dollars). Direction tracks MCX, but the MCX rupee
+  price differs (currency and import duty). Signals only: no paper trades until real MCX prices are connected via a broker.
+- Refreshes every minute while list 6 is open during MCX hours (about 9 AM - 11:30 PM).
+
 ## Signals: BUY NOW / HOLD / SELL NOW / STAY OUT / WAIT
 - **BUY NOW**: a buy signal fired on the last closed 15-min candle. **HOLD**: an earlier BUY is still in force.
 - **SELL NOW**: a sell signal just fired. **STAY OUT**: an earlier SELL is still in force. **WAIT**: no signal yet.
