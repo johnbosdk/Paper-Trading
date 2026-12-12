@@ -67,6 +67,13 @@ next update needs an uninstall again. Because the repository is public, consider
 - Lot sizes and expiry dates follow MCX's usual contract rules but are approximate: check them with your broker.
 - Add a commodity to list 1, 4 or 5 (+ Watchlist on its screen) to let the bot trade its signals automatically.
 
+## Trade plan and "Buy at" orders
+- Every stock screen shows a plan: **Buy at** (half an ATR below now), **Sell at** (target, 2× the risk) and
+  **Stop-loss**, with % moves and profit per share or per lot. Lists 2 and 3 show Buy at → Sell at too.
+- In the order box choose **Buy at price** (limit, pre-filled with the plan's entry) or **Market now**.
+  A limit order waits under Orders → Open orders and fills only if the price reaches it that day (no slippage);
+  otherwise it's cancelled at square-off (3:15 PM NSE, 11:15 PM MCX). Cancel it any time.
+
 ## Signals: BUY NOW / HOLD / SELL NOW / STAY OUT / WAIT
 - **BUY NOW**: a buy signal fired on the last closed 15-min candle. **HOLD**: an earlier BUY is still in force.
 - **SELL NOW**: a sell signal just fired. **STAY OUT**: an earlier SELL is still in force. **WAIT**: no signal yet.

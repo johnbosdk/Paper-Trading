@@ -62,12 +62,22 @@ data class EngineConfig(
     val optSlippagePct: Double = 0.5,     // per side, % of premium
 )
 
+/**
+ * A paper LIMIT order waiting to fill: "buy at" (fills when the price drops to the limit) or "sell at"
+ * (fills when the price rises to it). Cancelled at square-off if it never fills.
+ */
+data class PendingOrder(
+    val id: Long, val symbol: String, val spotSide: String, val size: Int, val limit: Double,
+    val contract: Contract, val atr: Double, val placedTime: Long, val label: String,
+)
+
 class EngineState(
     var day: String = "",
     var dayPnl: Double = 0.0,
     val positions: MutableMap<String, Position> = linkedMapOf(),
     val trades: MutableList<Trade> = mutableListOf(),
     val orders: MutableList<Order> = mutableListOf(),
+    val pending: MutableList<PendingOrder> = mutableListOf(),
 ) {
     val realized: Double get() = trades.sumOf { it.net }
 }
@@ -92,7 +102,10 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
 
     fun startDay(st: EngineState, now: Long) {
         val d = localDate(now, zone).toString()
-        if (st.day != d) { st.day = d; st.dayPnl = 0.0 }
+        if (st.day != d) {
+            st.day = d; st.dayPnl = 0.0
+            st.pending.removeAll { localDate(it.placedTime, zone).toString() != d }   // day orders expire
+        }
     }
 
     fun suggestedQty(price: Double, atr: Double): Int {
@@ -140,9 +153,10 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
      */
     fun open(
         st: EngineState, sym: String, spotSide: String, spot: Double, atr: Double, now: Long, barTime: Long,
-        source: String, size: Int? = null, contract: Contract = Contract(),
+        source: String, size: Int? = null, contract: Contract = Contract(), atLimit: Boolean = false,
     ): Boolean {
         lastError = null
+        val slipMul = if (atLimit) 0.0 else 1.0   // a limit order fills at its price, no slippage
         val risk = rules.slMult * atr
         if (risk.isNaN() || risk <= 0) { lastError = "Not enough price history"; return false }
         if (sym in st.positions) { lastError = "Already holding $sym"; return false }
@@ -152,7 +166,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             "EQ" -> {
                 val qty = size ?: suggestedQty(spot, atr)
                 if (qty < 1) { lastError = "Quantity too small"; return false }
-                val slip = spot * cfg.slippagePct / 100
+                val slip = spot * cfg.slippagePct / 100 * slipMul
                 val entry = r2(if (spotSide == "LONG") spot + slip else spot - slip)
                 val sl = r2(if (spotSide == "LONG") entry - risk else entry + risk)
                 val tp = r2(if (spotSide == "LONG") entry + rules.rr * risk else entry - rules.rr * risk)
@@ -162,7 +176,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 val lots = size ?: suggestedLots(c, spot, atr, now)
                 if (lots < 1) { lastError = "1 lot is more than your risk limit"; return false }
                 val qty = lots * c.lotSize
-                val slip = spot * futSlip(sym) / 100
+                val slip = spot * futSlip(sym) / 100 * slipMul
                 val entry = r2(if (spotSide == "LONG") spot + slip else spot - slip)
                 if (entry * qty * cfg.futMarginPct / 100 > available(st)) { lastError = "Not enough virtual margin"; return false }
                 p = Position(sym, spotSide, qty, entry,
@@ -176,7 +190,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 val lots = size ?: suggestedLots(c, spot, atr, now)
                 if (lots < 1) { lastError = "1 lot costs more than your option budget"; return false }
                 val qty = lots * c.lotSize
-                val entry = Pricing.round05(prem * (1 + cfg.optSlippagePct / 100))
+                val entry = Pricing.round05(prem * (1 + cfg.optSlippagePct / 100 * slipMul))
                 if (entry * qty > available(st)) { lastError = "Not enough virtual funds"; return false }
                 val bull = c.optType == "CE"
                 p = Position(sym, "LONG", qty, entry,
@@ -191,6 +205,43 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         val lotTxt = if (p.product == "EQ") "x${p.qty}" else "${p.lots} lot (${p.qty})"
         messages.add("${if (p.side == "LONG") "BUY" else "SELL"} ${p.label} $lotTxt @ ${fmt(p.entry)}  SL ${fmt(p.sl)}  TGT ${fmt(p.tp)}")
         return true
+    }
+
+    /** Queue a paper limit order. Returns a message for the user. */
+    fun placeLimit(st: EngineState, sym: String, spotSide: String, limit: Double, size: Int, contract: Contract,
+                   atr: Double, now: Long): String {
+        if (sym in st.positions) return "You already hold $sym. Exit it first."
+        if (st.pending.any { it.symbol == sym }) return "There's already an open order for $sym. Cancel it first."
+        if (limit <= 0 || size < 1) return "Enter a valid price and quantity"
+        val label = contractLabel(sym, contract)
+        st.pending.add(PendingOrder(now * 1000 + st.pending.size, sym, spotSide, size, r2(limit), contract, atr, now, label))
+        val verb = if (contract.product == "OPT" || spotSide == "LONG") "BUY" else "SELL"
+        return "$verb $label limit placed at ${fmt(limit)} (on the ${if (contract.product == "EQ") "share" else "underlying"} price). " +
+            "It fills only if the price reaches it today."
+    }
+
+    /**
+     * Fill pending limit orders whose level was reached. low/high = the price range since the order was placed
+     * (latest price, or a closed candle's low/high). only = symbols whose market is open now.
+     */
+    fun checkPending(st: EngineState, range: (String) -> Pair<Double, Double>?, now: Long, barTime: (String) -> Long, only: (String) -> Boolean) {
+        for (o in st.pending.toList()) {
+            if (!only(o.symbol)) continue
+            val (low, high) = range(o.symbol) ?: continue
+            val hit = if (o.spotSide == "LONG") low <= o.limit else high >= o.limit
+            if (!hit) continue
+            st.pending.remove(o)
+            if (o.symbol in st.positions) continue
+            val ok = open(st, o.symbol, o.spotSide, o.limit, o.atr, now, barTime(o.symbol), "limit", o.size, o.contract, atLimit = true)
+            if (!ok) messages.add("Limit order for ${o.label} not filled: ${lastError ?: "rejected"}")
+        }
+    }
+
+    /** Cancel open limit orders (only = these symbols), e.g. at square-off. */
+    fun cancelPending(st: EngineState, only: (String) -> Boolean, reason: String) {
+        val gone = st.pending.filter { only(it.symbol) }
+        st.pending.removeAll(gone)
+        gone.forEach { messages.add("Limit order for ${it.label} at ${fmt(it.limit)} cancelled ($reason)") }
     }
 
     /** Close at an UNDERLYING price; converted to the instrument's own price here. */

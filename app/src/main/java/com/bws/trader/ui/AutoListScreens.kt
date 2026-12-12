@@ -114,7 +114,8 @@ fun AutoListScreen(
                                 if (h.isFno && !options) Chip("F&O", Color(0xFF8E5BD8))
                             }
                             Spacer(Modifier.height(3.dp))
-                            Muted("BUY at ${hhmm(h.signalTime)} · ${h.bull}/6 bull · RSI ${"%.0f".format(h.rsi)} · SL ${money(h.stop)}", 11)
+                            Muted("Signal ${hhmm(h.signalTime)} · ${h.bull}/6 bull · RSI ${"%.0f".format(h.rsi)}", 11)
+                            if (!h.entry.isNaN()) Muted("Buy at ${money(h.entry)} → Sell at ${money(h.target)} · SL ${money(h.stop)}", 11)
                             if (options && h.optLabel.isNotEmpty()) {
                                 Muted("Buy ${h.optLabel.substringAfter(' ')} ≈ ${money(h.optPremium)} (est.) · lot ${h.lotSize} · ₹${money(h.optPremium * h.lotSize)}/lot", 11)
                             }

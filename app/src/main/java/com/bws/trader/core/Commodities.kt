@@ -21,7 +21,7 @@ data class Commodity(
     val lotText: String,
     val expiryMonths: Set<Int>?, // futures contract months (null = every month)
     val expiryDay: Int,          // calendar day of expiry; 0 = last day of month
-    val tvGlobal: String,
+    val tvGlobal: String,        // TradingView global price chart that shows without signing in (OANDA where available)
     val tvMcx: String,
 )
 
@@ -31,23 +31,23 @@ object Commodities {
 
     val ALL = listOf(
         Commodity("GOLD", "Gold", "GOLD", "GC=F", "₹ / 10 g", 10 / OZ_G, 1.06, 100, "1 kg",
-            setOf(2, 4, 6, 8, 10, 12), 5, "COMEX:GC1!", "MCX:GOLD1!"),
+            setOf(2, 4, 6, 8, 10, 12), 5, "OANDA:XAUUSD", "MCX:GOLD1!"),
         Commodity("GOLDM", "Gold Mini", "GOLD", "GC=F", "₹ / 10 g", 10 / OZ_G, 1.06, 10, "100 g",
-            null, 5, "COMEX:GC1!", "MCX:GOLDM1!"),
+            null, 5, "OANDA:XAUUSD", "MCX:GOLDM1!"),
         Commodity("SILVER", "Silver", "SILVER", "SI=F", "₹ / kg", 1000 / OZ_G, 1.06, 30, "30 kg",
-            setOf(3, 5, 7, 9, 12), 5, "COMEX:SI1!", "MCX:SILVER1!"),
+            setOf(3, 5, 7, 9, 12), 5, "OANDA:XAGUSD", "MCX:SILVER1!"),
         Commodity("SILVERM", "Silver Mini", "SILVER", "SI=F", "₹ / kg", 1000 / OZ_G, 1.06, 5, "5 kg",
-            setOf(2, 4, 6, 8, 11), 5, "COMEX:SI1!", "MCX:SILVERM1!"),
+            setOf(2, 4, 6, 8, 11), 5, "OANDA:XAGUSD", "MCX:SILVERM1!"),
         Commodity("CRUDEOIL", "Crude Oil", "CRUDEOIL", "CL=F", "₹ / barrel", 1.0, 1.0, 100, "100 barrels",
-            null, 19, "NYMEX:CL1!", "MCX:CRUDEOIL1!"),
+            null, 19, "OANDA:WTICOUSD", "MCX:CRUDEOIL1!"),
         Commodity("CRUDEOILM", "Crude Oil Mini", "CRUDEOIL", "CL=F", "₹ / barrel", 1.0, 1.0, 10, "10 barrels",
-            null, 19, "NYMEX:CL1!", "MCX:CRUDEOILM1!"),
+            null, 19, "OANDA:WTICOUSD", "MCX:CRUDEOILM1!"),
         Commodity("NATURALGAS", "Natural Gas", "NATURALGAS", "NG=F", "₹ / mmBtu", 1.0, 1.0, 1250, "1,250 mmBtu",
-            null, 26, "NYMEX:NG1!", "MCX:NATURALGAS1!"),
+            null, 26, "OANDA:NATGASUSD", "MCX:NATURALGAS1!"),
         Commodity("NATGASMINI", "Natural Gas Mini", "NATURALGAS", "NG=F", "₹ / mmBtu", 1.0, 1.0, 250, "250 mmBtu",
-            null, 26, "NYMEX:NG1!", "MCX:NATGASMINI1!"),
+            null, 26, "OANDA:NATGASUSD", "MCX:NATGASMINI1!"),
         Commodity("COPPER", "Copper", "COPPER", "HG=F", "₹ / kg", LB_PER_KG, 1.0, 2500, "2,500 kg",
-            null, 0, "COMEX:HG1!", "MCX:COPPER1!"),
+            null, 0, "OANDA:XCUUSD", "MCX:COPPER1!"),
         Commodity("ALUMINIUM", "Aluminium", "ALUMINIUM", "ALI=F", "₹ / kg", 0.001, 1.0, 5000, "5 tonnes",
             null, 0, "COMEX:ALI1!", "MCX:ALUMINIUM1!"),
     )

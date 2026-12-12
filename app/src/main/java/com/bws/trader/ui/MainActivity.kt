@@ -177,7 +177,7 @@ fun TraderApp() {
             suggestedSize = { side, product -> Actions.suggestedSize(ctx, stock, side, product) },
             contractFor = { side, product, spot -> Actions.contractFor(ctx, stock, side, product, spot) },
             onBack = { openStock = null; openProduct = null },
-            onOrder = { side, size, product -> say(Actions.order(ctx, stock, side, size, product)); tick++ },
+            onOrder = { side, size, product, limit -> say(Actions.order(ctx, stock, side, size, product, limit)); tick++ },
             onExit = { say(Actions.exit(ctx, stock)); tick++ },
             inWatch = stock in allWatch,
             onToggleWatch = {
@@ -234,7 +234,7 @@ fun TraderApp() {
                             else { Store.setManualList(ctx, manualIdx, watch + s); refresh(); say("$s added to list $manualIdx") }
                             tick++
                         })
-                    2 -> OrdersScreen(state.orders)
+                    2 -> OrdersScreen(state.orders, state.pending, onCancel = { id -> say(Actions.cancelOrder(ctx, id)); tick++ })
                     3 -> PositionsScreen(state, cfg, ltp, onExit = { s -> say(Actions.exit(ctx, s)); tick++ })
                     else -> AccountScreen(ctx, state, cfg, ltp,
                         onReset = { Store.resetAccount(ctx); tick++; say("Paper account reset") },

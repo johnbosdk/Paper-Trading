@@ -33,7 +33,8 @@ object Actions {
     }
 
     /** spotSide: LONG for a BUY tap, SHORT for a SELL tap. size = shares (EQ) or lots (FUT/OPT). */
-    fun order(ctx: Context, symbol: String, spotSide: String, size: Int, product: String): String {
+    /** limit = "buy at" / "sell at" price on the share or underlying price (null = market order now). */
+    fun order(ctx: Context, symbol: String, spotSide: String, size: Int, product: String, limit: Double? = null): String {
         val now = Instant.now().epochSecond
         synchronized(Store.lock) {
             val st = Store.state(ctx)
@@ -55,10 +56,25 @@ object Actions {
             if (row.atr.isNaN() || row.atr <= 0) return "Not enough price history for $symbol yet."
             val (c, why) = contractFor(ctx, symbol, spotSide, product, spot)
             if (c == null) return why ?: "Can't trade $symbol"
+            if (limit != null) {
+                val msg = engine.placeLimit(st, symbol, spotSide, limit, size, c, row.atr, now)
+                Store.saveState(ctx, st)
+                return msg
+            }
             val ok = engine.open(st, symbol, spotSide, spot, row.atr, now, row.barTime, "manual", size, c)
             if (!ok) return engine.lastError ?: "Order not placed"
             Store.saveState(ctx, st)
             return engine.messages.firstOrNull() ?: "Order placed"
+        }
+    }
+
+    fun cancelOrder(ctx: Context, id: Long): String {
+        synchronized(Store.lock) {
+            val st = Store.state(ctx)
+            val o = st.pending.firstOrNull { it.id == id } ?: return "Order already filled or cancelled"
+            st.pending.remove(o)
+            Store.saveState(ctx, st)
+            return "Cancelled limit order for ${o.label} at ${PaperEngine.fmt(o.limit)}"
         }
     }
 

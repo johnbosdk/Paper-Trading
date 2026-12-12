@@ -62,7 +62,7 @@ object Runner {
     fun runCycle(ctx: Context): String {
         val now = Instant.now().epochSecond
         // Lists plus anything held, so stop-losses are watched even after a stock leaves a list.
-        val held = synchronized(Store.lock) { Store.state(ctx).positions.keys.toList() }
+        val held = synchronized(Store.lock) { Store.state(ctx).let { it.positions.keys + it.pending.map { o -> o.symbol } }.toList() }
         val prevRows = Store.signals(ctx).associateBy { it.symbol }
         val nseWanted = (Store.allManual(ctx) + held).filter { !Commodities.isCommodity(it) }.distinct()
         // After the NSE close, NSE prices don't change: refresh them at most every 30 minutes (or for new symbols).
@@ -136,6 +136,31 @@ object Runner {
                 mcxEngine.processBar(st, mcxData, now) { sym, side, spot, t -> contractFor(sym, side, spot, t, mcxData) }
                 signalAlerts(mcxRows, newestMcx)
                 Store.setLastMcxBar(ctx, newestMcx)
+            }
+
+            // Paper limit orders ("buy at" / "sell at"): fill when the price reaches the level, in each market's hours.
+            if (st.pending.isNotEmpty()) {
+                val range: (String) -> Pair<Double, Double>? = { sym ->
+                    val o = st.pending.firstOrNull { it.symbol == sym }
+                    val px = ltp[sym]
+                    // Only candles that started after the order was placed (earlier prices can't fill it).
+                    val c = all[sym]?.lastOrNull()?.takeIf { o != null && it.time >= o.placedTime }
+                    when {
+                        px == null && c == null -> null
+                        c == null -> px!! to px
+                        px == null -> c.low to c.high
+                        else -> minOf(px, c.low) to maxOf(px, c.high)
+                    }
+                }
+                val barOf: (String) -> Long = { sym -> all[sym]?.lastOrNull()?.time ?: now }
+                engine.checkPending(st, range, now, barOf) { sym ->
+                    !Commodities.isCommodity(sym) && Market.isOpen(now) && mod < cfg.squareOffMin }
+                mcxEngine.checkPending(st, range, now, barOf) { sym ->
+                    Commodities.isCommodity(sym) && Market.isCommodityOpen(now) && mod < 23 * 60 + 15 }
+                if (Market.isTradingDay(now) && mod >= cfg.squareOffMin)
+                    engine.cancelPending(st, { !Commodities.isCommodity(it) }, "not filled by 3:15 PM")
+                if (Market.isTradingDay(now) && mod >= 23 * 60 + 15)
+                    mcxEngine.cancelPending(st, { Commodities.isCommodity(it) }, "not filled by 11:15 PM")
             }
 
             // Live stop-loss / target between candles, then the square-offs, each in its own session.

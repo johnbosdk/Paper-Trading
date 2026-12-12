@@ -8,7 +8,9 @@ import com.bws.trader.core.Equity
 import com.bws.trader.core.EquityParser
 import com.bws.trader.core.FnoData
 import com.bws.trader.core.FnoUnderlying
+import com.bws.trader.core.Contract
 import com.bws.trader.core.Order
+import com.bws.trader.core.PendingOrder
 import com.bws.trader.core.IndexListParser
 import com.bws.trader.core.Position
 import com.bws.trader.core.ScanHit
@@ -85,7 +87,7 @@ object Store {
                 val x = a.getJSONObject(i)
                 ScanHit(x.getString("s"), x.getString("a"), x.getLong("t"), x.getDouble("c"), x.getDouble("pc"), x.getInt("b"),
                     x.getDouble("r"), x.getDouble("sl"), x.getDouble("tp"), x.getBoolean("f"), x.optString("ol", ""),
-                    x.optDouble("op", 0.0), x.optInt("lot", 0))
+                    x.optDouble("op", 0.0), x.optInt("lot", 0), x.optDouble("e", Double.NaN))
             }
             ScanResult(o.getLong("time"), o.getInt("n"), o.optString("u", ""), hits(o.getJSONArray("stocks")), hits(o.getJSONArray("options")))
         }.getOrNull()
@@ -96,7 +98,7 @@ object Store {
             l.forEach { h ->
                 a.put(JSONObject().put("s", h.symbol).put("a", h.action).put("t", h.signalTime).put("c", h.close)
                     .put("pc", h.prevClose).put("b", h.bull).put("r", safe(h.rsi)).put("sl", safe(h.stop)).put("tp", safe(h.target))
-                    .put("f", h.isFno).put("ol", h.optLabel).put("op", safe(h.optPremium)).put("lot", h.lotSize))
+                    .put("f", h.isFno).put("ol", h.optLabel).put("op", safe(h.optPremium)).put("lot", h.lotSize).put("e", safe(h.entry)))
             }
         }
         val o = JSONObject().put("time", r.time).put("n", r.scanned).put("u", r.universe)
@@ -169,7 +171,7 @@ object Store {
                 o.getString("symbol"), o.getDouble("close"), o.getDouble("prevClose"), o.getInt("signal"),
                 o.getInt("bull"), o.getInt("bear"), o.getDouble("rsi"), o.getDouble("stop"), o.getDouble("target"),
                 o.getBoolean("volSpike"), o.getLong("barTime"), o.getBoolean("newSignal"), o.optDouble("atr", Double.NaN),
-                o.optString("action", ""),
+                o.optString("action", ""), o.optDouble("entry", Double.NaN),
             )
         }
     }
@@ -180,7 +182,7 @@ object Store {
             a.put(JSONObject().put("symbol", r.symbol).put("close", r.close).put("prevClose", r.prevClose)
                 .put("signal", r.signal).put("bull", r.bull).put("bear", r.bear).put("rsi", safe(r.rsi))
                 .put("stop", safe(r.stop)).put("target", safe(r.target)).put("volSpike", r.volSpike)
-                .put("barTime", r.barTime).put("newSignal", r.newSignal).put("atr", safe(r.atr)).put("action", r.action))
+                .put("barTime", r.barTime).put("newSignal", r.newSignal).put("atr", safe(r.atr)).put("action", r.action).put("entry", safe(r.entry)))
         }
         p(ctx).edit().putString("signals", a.toString()).apply()
     }
@@ -218,6 +220,16 @@ object Store {
             st.orders.add(Order(x.getLong("time"), x.getString("symbol"), x.getString("side"), x.getInt("qty"),
                 x.getDouble("price"), x.getString("tag"), x.optString("label", x.getString("symbol")), x.optString("product", "EQ")))
         }
+        val pd = o.optJSONArray("pending") ?: JSONArray()
+        for (i in 0 until pd.length()) {
+            val x = pd.getJSONObject(i)
+            st.pending.add(PendingOrder(
+                x.getLong("id"), x.getString("symbol"), x.getString("spotSide"), x.getInt("size"), x.getDouble("limit"),
+                Contract(x.optString("product", "EQ"), x.optInt("lotSize", 1), x.optString("optType", ""),
+                    x.optDouble("strike", 0.0), x.optString("expiry", ""), x.optDouble("sigma", 0.0)),
+                x.getDouble("atr"), x.getLong("placed"), x.optString("label", x.getString("symbol")),
+            ))
+        }
         return st
     }
 
@@ -240,7 +252,15 @@ object Store {
             os.put(JSONObject().put("time", x.time).put("symbol", x.symbol).put("side", x.side).put("qty", x.qty)
                 .put("price", x.price).put("tag", x.tag).put("label", x.label).put("product", x.product))
         }
+        val pd = JSONArray()
+        st.pending.forEach { x ->
+            pd.put(JSONObject().put("id", x.id).put("symbol", x.symbol).put("spotSide", x.spotSide).put("size", x.size)
+                .put("limit", x.limit).put("product", x.contract.product).put("lotSize", x.contract.lotSize)
+                .put("optType", x.contract.optType).put("strike", x.contract.strike).put("expiry", x.contract.expiry)
+                .put("sigma", x.contract.sigma).put("atr", safe(x.atr)).put("placed", x.placedTime).put("label", x.label))
+        }
         val o = JSONObject().put("day", st.day).put("dayPnl", st.dayPnl).put("positions", ps).put("trades", ts).put("orders", os)
+            .put("pending", pd)
         p(ctx).edit().putString("engine", o.toString()).apply()
     }
 

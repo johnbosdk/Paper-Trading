@@ -75,7 +75,7 @@ fun StockScreen(
     snack: SnackbarHostState, initialProduct: String? = null,
     suggestedSize: (spotSide: String, product: String) -> Int,
     contractFor: (spotSide: String, product: String, spot: Double) -> Pair<Contract?, String?>,
-    onBack: () -> Unit, onOrder: (spotSide: String, size: Int, product: String) -> Unit,
+    onBack: () -> Unit, onOrder: (spotSide: String, size: Int, product: String, limit: Double?) -> Unit,
     onExit: () -> Unit, inWatch: Boolean, onToggleWatch: () -> Unit,
     onCalibrate: (mcxPrice: Double, estimate: Double) -> String = { _, _ -> "" },
     calTick: Int = 0,
@@ -154,15 +154,16 @@ fun StockScreen(
                 Spacer(Modifier.height(8.dp))
                 val c = candles
                 if (chartView == "TV") {
-                    var tvGlobal by remember(symbol) { mutableStateOf(false) }
+                    // Commodities open on the global chart (works without a TradingView account); MCX needs a sign-in.
+                    var tvGlobal by remember(symbol) { mutableStateOf(true) }
                     if (commodity != null) {
-                        Segmented(listOf("MCX" to "MCX chart (₹)", "GLOBAL" to "Global chart (USD)"),
+                        Segmented(listOf("GLOBAL" to "Global chart (USD)", "MCX" to "MCX chart (sign-in)"),
                             if (tvGlobal) "GLOBAL" else "MCX") { tvGlobal = it == "GLOBAL" }
                         Spacer(Modifier.height(6.dp))
                         Muted(
-                            if (tvGlobal) "${commodity.tvGlobal}: the global future the app's ₹ estimate is based on. No sign-in needed."
-                            else "TradingView shows MCX only to signed-in users: tap Sign in on the chart page once (a free account works). " +
-                                "If it stays empty, use Global chart.", 11,
+                            if (tvGlobal) "${commodity.tvGlobal}: global ${commodity.name.lowercase()} price, the same move the app's ₹ estimate follows."
+                            else "TradingView shows MCX only to signed-in users. If you see NIFTY instead, tap the menu or Sign in on the " +
+                                "page, log in once (a free account works), then switch charts again.", 11,
                         )
                         Spacer(Modifier.height(6.dp))
                     }
@@ -213,6 +214,7 @@ fun StockScreen(
                 } else {
                     Muted("No signal yet. Add to watchlist and refresh.", 12)
                 }
+                if (sig != null && !sig.entry.isNaN()) TradePlan(sig, commodity?.lotUnits ?: fno?.lotSize, commodity != null)
 
                 if (fno != null) {
                     Section("Trade as") {}
@@ -285,6 +287,12 @@ fun StockScreen(
             mutableStateOf((if (closing) position!!.qty else suggestedSize(side, product)).toString())
         }
         val size = sizeText.toIntOrNull()
+        // "Buy at" a little lower / "sell at" a little higher than now (half an ATR), or a market order now.
+        val atrNow = sig?.atr?.takeIf { !it.isNaN() && it > 0 } ?: 0.0
+        val suggested = if (price == null) null else if (side == "LONG") price - 0.5 * atrNow else price + 0.5 * atrNow
+        var useLimit by remember(side, product) { mutableStateOf(true) }
+        var limitText by remember(side, product) { mutableStateOf(suggested?.let { "%.2f".format(it) } ?: "") }
+        val limitVal = limitText.toDoubleOrNull()
         val lot = contract?.lotSize ?: 1
         val unitPrice = when {
             contract == null || price == null -> null
@@ -316,6 +324,22 @@ fun StockScreen(
                                 isError = size == null || size < 1,
                             )
                             Spacer(Modifier.height(8.dp))
+                            Segmented(listOf("LIMIT" to (if (side == "LONG") "Buy at price" else "Sell at price"), "MARKET" to "Market now"),
+                                if (useLimit) "LIMIT" else "MARKET") { useLimit = it == "LIMIT" }
+                            if (useLimit) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedTextField(
+                                    value = limitText, onValueChange = { v -> limitText = v.filter { it.isDigit() || it == '.' } },
+                                    label = { Text(if (contract.product == "EQ") "Limit price" else "Limit (on ${if (isIndex) "index" else if (commodity != null) "MCX" else "stock"} price)") },
+                                    singleLine = true, isError = limitVal == null || limitVal <= 0,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                                Muted(
+                                    if (side == "LONG") "Fills only if the price drops to this level today (suggested: ½ ATR below now). Cancelled at square-off if not filled."
+                                    else "Fills only if the price rises to this level today (suggested: ½ ATR above now). Cancelled at square-off if not filled.", 11,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
                             val qty = (size ?: 0) * (if (contract.product == "EQ") 1 else lot)
                             val value = (unitPrice ?: 0.0) * qty
                             when (contract.product) {
@@ -339,7 +363,9 @@ fun StockScreen(
             confirmButton = {
                 TextButton(onClick = {
                     if (closing) { onExit(); orderSide = null }
-                    else if (contract != null && size != null && size >= 1) { onOrder(side, size, product); orderSide = null }
+                    else if (contract != null && size != null && size >= 1 && (!useLimit || (limitVal != null && limitVal > 0))) {
+                        onOrder(side, size, product, if (useLimit) limitVal else null); orderSide = null
+                    }
                     else if (contract == null) orderSide = null
                 }) {
                     Text(
@@ -351,6 +377,30 @@ fun StockScreen(
             dismissButton = { TextButton(onClick = { orderSide = null }) { Text("Cancel") } },
         )
     }
+}
+
+/** "Buy at → Sell at" plan with stop-loss, reward:risk and profit per share / lot. */
+@Composable
+private fun TradePlan(sig: SignalRow, lotUnits: Int?, rupees: Boolean) {
+    val short = sig.isShortPlan
+    val cur = if (rupees) "₹ " else ""
+    val gainPct = if (sig.entry > 0) kotlin.math.abs(sig.target / sig.entry - 1) * 100 else 0.0
+    val lossPct = if (sig.entry > 0) kotlin.math.abs(sig.stop / sig.entry - 1) * 100 else 0.0
+    val perUnit = kotlin.math.abs(sig.target - sig.entry)
+    Section("Trade plan") { Chip(if (short) "SELL HIGH → BUY BACK LOW" else "BUY LOW → SELL HIGH", if (short) Down else Up) }
+    Detail(if (short) "Sell at (entry)" else "Buy at (entry)", "$cur${money(sig.entry)}  (${if (short) "+" else "−"}${"%.2f".format(kotlin.math.abs(sig.entry / sig.close - 1) * 100)}% vs now)")
+    Detail(if (short) "Buy back at (target)" else "Sell at (target)", "$cur${money(sig.target)}  (+${"%.2f".format(gainPct)}% profit)")
+    Detail("Stop-loss", "$cur${money(sig.stop)}  (−${"%.2f".format(lossPct)}%)")
+    Detail("Reward : risk", "2 : 1")
+    Detail(if (lotUnits != null && lotUnits > 1) "Profit at target, 1 lot ($lotUnits)" else "Profit at target, per share",
+        "₹ ${money(perUnit * (lotUnits ?: 1))}")
+    Muted(
+        when {
+            sig.action == "WAIT" -> "No signal right now: this is the plan if a BUY comes. Wait for BUY NOW before entering."
+            short -> "Signal is SELL: avoid buying. With futures or a PE you can trade the fall; this plan shows the levels."
+            else -> "Place a 'Buy at' order at the entry. If it fills, the stop-loss and target are set for you."
+        }, 11,
+    )
 }
 
 @Composable

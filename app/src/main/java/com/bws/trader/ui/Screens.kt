@@ -57,6 +57,7 @@ import com.bws.trader.core.EquityParser
 import com.bws.trader.core.FnoData
 import com.bws.trader.core.IST
 import com.bws.trader.core.Order
+import com.bws.trader.core.PendingOrder
 import com.bws.trader.core.PaperEngine
 import com.bws.trader.core.SignalRow
 import com.bws.trader.core.localDate
@@ -337,9 +338,29 @@ fun FnoScreen(
 
 // ───────── Orders ─────────
 @Composable
-fun OrdersScreen(orders: List<Order>) {
-    if (orders.isEmpty()) EmptyState("No orders yet. Paper orders from signals or your Buy/Sell taps appear here.")
-    else LazyColumn {
+fun OrdersScreen(orders: List<Order>, pending: List<PendingOrder> = emptyList(), onCancel: (Long) -> Unit = {}) {
+    if (orders.isEmpty() && pending.isEmpty()) {
+        EmptyState("No orders yet. Paper orders from signals, Buy-at orders and your Buy/Sell taps appear here.")
+    } else LazyColumn {
+        if (pending.isNotEmpty()) item { Muted("  Open orders (${pending.size}) · waiting for the price", 12) }
+        items(pending, key = { "p_" + it.id }) { o ->
+            val buy = o.contract.product == "OPT" || o.spotSide == "LONG"
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Chip(if (buy) "BUY" else "SELL", if (buy) Accent else Down)
+                        Chip("OPEN · LIMIT", Color(0xFFBA7517))
+                        Muted(if (o.contract.product == "EQ") "Qty ${o.size}" else "${o.size} lot", 12)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(o.label, fontSize = 15.sp)
+                    Muted("Fills ${if (o.spotSide == "LONG") "at or below" else "at or above"} ${money(o.limit)} · placed ${hhmm(o.placedTime)}", 11)
+                }
+                TextButton(onClick = { onCancel(o.id) }) { Text("Cancel", color = Down) }
+            }
+            HorizontalDivider()
+        }
+        if (orders.isNotEmpty()) item { Muted("  Executed (${orders.size})", 12) }
         items(orders.reversed()) { o ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

@@ -30,6 +30,7 @@ data class Rules(
     val volLen: Int = 20, val volMult: Double = 1.5,
     val atrLen: Int = 14, val slMult: Double = 1.5, val rr: Double = 2.0,
     val need: Int = 4,
+    val pullbackAtr: Double = 0.5,      // suggested limit entry: this many ATRs better than the current price
 )
 
 class Analysis(
@@ -43,7 +44,9 @@ data class SignalRow(
     val bull: Int, val bear: Int, val rsi: Double, val stop: Double, val target: Double,
     val volSpike: Boolean, val barTime: Long, val newSignal: Boolean, val atr: Double,
     val action: String = "",            // BUY NOW / HOLD / SELL NOW / STAY OUT / WAIT
+    val entry: Double = Double.NaN,     // suggested limit price: buy a little lower (or sell a little higher for shorts)
 ) {
+    val isShortPlan: Boolean get() = signal == -1 || action == "STAY OUT"
     val change: Double get() = if (prevClose > 0) close - prevClose else 0.0
     val changePct: Double get() = if (prevClose > 0) (close / prevClose - 1) * 100 else 0.0
 }
@@ -194,13 +197,17 @@ object Indicators {
         val atr = a.atr.last()
         val risk = r.slMult * atr
         val (b, s) = lastEvents(a.state)
+        val action = marks(a.state).action
+        val short = st == -1 || action == "STAY OUT"
+        // Trade plan: enter a little better than now, then stop-loss and target measured from that entry.
+        val entry = if (short) last.close + r.pullbackAtr * atr else last.close - r.pullbackAtr * atr
         return SignalRow(
             symbol = symbol, close = last.close, prevClose = prevClose, signal = st,
             bull = a.bull.last(), bear = a.bear.last(), rsi = a.rsi.last(),
-            stop = if (st == -1) last.close + risk else last.close - risk,
-            target = if (st == -1) last.close - r.rr * risk else last.close + r.rr * risk,
+            stop = if (short) entry + risk else entry - risk,
+            target = if (short) entry - r.rr * risk else entry + r.rr * risk,
             volSpike = a.volSpike.last(), barTime = last.time, newSignal = b || s, atr = atr,
-            action = marks(a.state).action,
+            action = action, entry = entry,
         )
     }
 }

@@ -17,6 +17,7 @@ data class ScanHit(
     val optLabel: String = "",   // suggested option for F&O names, e.g. "RELIANCE 29 DEC 1300 CE"
     val optPremium: Double = 0.0,
     val lotSize: Int = 0,
+    val entry: Double = Double.NaN,      // suggested "buy at" price (a little below the current price)
 ) {
     val changePct: Double get() = if (prevClose > 0) (close / prevClose - 1) * 100 else 0.0
 }
@@ -38,9 +39,10 @@ object Scanner {
         val last = c.last()
         val prevClose = c.lastOrNull { localDate(it.time, zone) < lastDay }?.close ?: c.first().open
         val risk = r.slMult * a.atr.last()
+        val entry = last.close - r.pullbackAtr * a.atr.last()
         return ScanHit(
             symbol, if (i == c.size - 1) "BUY NOW" else "HOLD", c[i].time, last.close, prevClose,
-            a.bull.last(), a.rsi.last(), last.close - risk, last.close + r.rr * risk, isFno,
+            a.bull.last(), a.rsi.last(), entry - risk, entry + r.rr * risk, isFno, entry = entry,
         )
     }
 }
