@@ -54,6 +54,8 @@ data class EngineConfig(
     val futMarginPct: Double = 20.0,      // approx. margin blocked per futures contract value
     val futCostPct: Double = 0.03,        // futures round-trip charges %
     val futSlippagePct: Double = 0.03,
+    val mcxFutCostPct: Double = 0.02,     // MCX futures round-trip charges % (CTT, exchange, GST, stamp)
+    val mcxFutSlippagePct: Double = 0.01, // liquid MCX futures fill tighter than stock futures
     val optBudgetPct: Double = 2.0,       // max premium per options trade, % of capital
     val optFlatCost: Double = 40.0,       // brokerage per options round trip (Rs)
     val optCostPct: Double = 0.1,         // other option charges % of premium turnover
@@ -122,6 +124,8 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         return if (p.side == "LONG") (m - p.entry) * p.qty else (p.entry - m) * p.qty
     }
 
+    private fun futSlip(sym: String) = if (Commodities.isCommodity(sym)) cfg.mcxFutSlippagePct else cfg.futSlippagePct
+
     fun marginUsed(p: Position): Double = when (p.product) {
         "FUT" -> p.entry * p.qty * cfg.futMarginPct / 100
         else -> p.entry * p.qty
@@ -158,7 +162,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 val lots = size ?: suggestedLots(c, spot, atr, now)
                 if (lots < 1) { lastError = "1 lot is more than your risk limit"; return false }
                 val qty = lots * c.lotSize
-                val slip = spot * cfg.futSlippagePct / 100
+                val slip = spot * futSlip(sym) / 100
                 val entry = r2(if (spotSide == "LONG") spot + slip else spot - slip)
                 if (entry * qty * cfg.futMarginPct / 100 > available(st)) { lastError = "Not enough virtual margin"; return false }
                 p = Position(sym, spotSide, qty, entry,
@@ -200,9 +204,10 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 costs = r2(cfg.optFlatCost + (p.entry + exit) * p.qty * cfg.optCostPct / 100)
             }
             "FUT" -> {
-                val slip = spot * cfg.futSlippagePct / 100
+                val slip = spot * futSlip(sym) / 100
                 exit = r2(if (p.side == "LONG") spot - slip else spot + slip)
-                costs = r2((p.entry + exit) * p.qty * cfg.futCostPct / 200)
+                val costPct = if (Commodities.isCommodity(sym)) cfg.mcxFutCostPct else cfg.futCostPct
+                costs = r2((p.entry + exit) * p.qty * costPct / 200)
             }
             else -> {
                 val slip = spot * cfg.slippagePct / 100
@@ -285,9 +290,12 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         }
     }
 
-    fun squareOffAll(st: EngineState, lastPrice: (String) -> Double?, now: Long) {
+    /** Square off open positions (only = limit to these symbols, e.g. NSE ones at 3:15 PM, MCX ones at 11:15 PM). */
+    fun squareOffAll(st: EngineState, lastPrice: (String) -> Double?, now: Long, only: Set<String>? = null) {
         for (sym in st.positions.keys.toList()) {
-            close(st, sym, lastPrice(sym) ?: st.positions.getValue(sym).spotEntry, now, "3:15 square-off")
+            if (only != null && sym !in only) continue
+            close(st, sym, lastPrice(sym) ?: st.positions.getValue(sym).spotEntry, now,
+                if (minuteOfDay(now, zone) >= 23 * 60) "11:15 PM square-off" else "3:15 square-off")
         }
     }
 

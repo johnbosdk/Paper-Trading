@@ -61,15 +61,19 @@ object Runner {
     @Synchronized
     fun runCycle(ctx: Context): String {
         val now = Instant.now().epochSecond
-        // Watchlist plus anything held, so stop-losses are watched even after a stock leaves the watchlist.
+        // Lists plus anything held, so stop-losses are watched even after a stock leaves a list.
         val held = synchronized(Store.lock) { Store.state(ctx).positions.keys.toList() }
-        val symbols = (Store.allManual(ctx) + held + Commodities.ALL.map { it.symbol }).distinct()
+        val prevRows = Store.signals(ctx).associateBy { it.symbol }
+        val nseWanted = (Store.allManual(ctx) + held).filter { !Commodities.isCommodity(it) }.distinct()
+        // After the NSE close, NSE prices don't change: refresh them at most every 30 minutes (or for new symbols).
+        val nseDue = Market.isOpen(now) || now - Store.lastNseFetch(ctx) > 1800 || nseWanted.any { it !in prevRows }
+        val symbols = ((if (nseDue) nseWanted else emptyList()) + Commodities.ALL.map { it.symbol }).distinct()
         val quotes = ConcurrentHashMap<String, Quote>()
         val pool = Executors.newFixedThreadPool(6)
         try {
             symbols.map { s ->
                 pool.submit(Runnable {
-                    try { quotes[s] = Yahoo.quote(s, now) } catch (_: Exception) { }
+                    try { quotes[s] = Prices.quote(ctx, s, now) } catch (_: Exception) { }
                 })
             }.forEach { it.get() }
         } finally {
@@ -80,15 +84,18 @@ object Runner {
             Store.setStatus(ctx, msg)
             return msg
         }
+        if (nseDue && quotes.keys.any { !Commodities.isCommodity(it) }) Store.setLastNseFetch(ctx, now)
 
         val rules = Rules()
         val all = quotes.mapValues { it.value.candles }.filterValues { it.size > rules.long }
         all.forEach { (s, c) -> candleCache[s] = c }
-        val rows = all.map { (s, c) -> Indicators.snapshot(s, c, rules) }
-        // Paper trading and NSE timing use NSE symbols only; commodities are signals-only.
-        val data = all.filterKeys { !Commodities.isCommodity(it) }
-        val nseRows = rows.filter { !Commodities.isCommodity(it.symbol) }
-        val ltp = quotes.mapValues { it.value.ltp }
+        val fresh = all.map { (s, c) -> Indicators.snapshot(s, c, rules) }
+        val rows = (prevRows + fresh.associateBy { it.symbol }).values.toList()   // keep rows not refreshed this time
+        val nseData = all.filterKeys { !Commodities.isCommodity(it) }
+        val mcxData = all.filterKeys { Commodities.isCommodity(it) && (it in Store.allManual(ctx) || it in held) }
+        val nseRows = fresh.filter { !Commodities.isCommodity(it.symbol) }
+        val mcxRows = fresh.filter { Commodities.isCommodity(it.symbol) && it.symbol in mcxData }
+        val ltp = Store.ltp(ctx) + quotes.mapValues { it.value.ltp }.filterValues { !it.isNaN() }
 
         val alerts = mutableListOf<Pair<String, String>>()
         synchronized(Store.lock) {
@@ -98,36 +105,56 @@ object Runner {
             val cfg = Store.config(ctx)
             val engine = PaperEngine(cfg, rules)
             engine.startDay(st, now)
-            val newest = nseRows.maxOfOrNull { it.barTime } ?: 0L
             val mod = minuteOfDay(now)
             val today = localDate(now)
-            if (Market.isOpen(now) && newest > Store.lastBar(ctx) && localDate(newest) == today) {
-                val fno = Store.fno(ctx)
-                val sigmas = data.mapValues { Pricing.historicalVol(it.value) }
-                engine.processBar(st, data, now) { sym, side, spot, t ->
-                    val u = fno?.items?.get(sym)
+            val fno = Store.fno(ctx)
+            fun contractFor(sym: String, side: String, spot: Double, t: Long, candles: Map<String, List<com.bws.trader.core.Candle>>) =
+                (fno?.items?.get(sym) ?: Commodities.underlying(sym, spot, localDate(t))).let { u ->
                     val product = ContractPicker.autoProduct(u, sym, cfg.fnoMode)
-                    ContractPicker.pick(u, sym, product, side, spot, sigmas[sym] ?: 0.25, localDate(t))
+                    ContractPicker.pick(u, sym, product, side, spot,
+                        candles[sym]?.let { Pricing.historicalVolFor(sym, it) } ?: 0.25, localDate(t))
                 }
-                if (Store.notifySignals(ctx)) {
-                    nseRows.filter { it.newSignal && it.barTime == newest }.forEach { r ->
-                        alerts += (if (r.signal == 1) "BUY NOW" else "SELL NOW") + " · ${r.symbol}" to
-                            "Price ${PaperEngine.fmt(r.close)}  SL ${PaperEngine.fmt(r.stop)}  TGT ${PaperEngine.fmt(r.target)}"
-                    }
+            fun signalAlerts(list: List<com.bws.trader.core.SignalRow>, newest: Long) {
+                if (!Store.notifySignals(ctx)) return
+                list.filter { it.newSignal && it.barTime == newest }.forEach { r ->
+                    alerts += (if (r.signal == 1) "BUY NOW" else "SELL NOW") + " · ${r.symbol}" to
+                        "Price ${PaperEngine.fmt(r.close)}  SL ${PaperEngine.fmt(r.stop)}  TGT ${PaperEngine.fmt(r.target)}"
                 }
+            }
+
+            // NSE: 9:15 AM - 3:30 PM, no new trades after 2:45, square-off 3:15.
+            val newest = nseRows.maxOfOrNull { it.barTime } ?: 0L
+            if (Market.isOpen(now) && newest > Store.lastBar(ctx) && localDate(newest) == today) {
+                engine.processBar(st, nseData, now) { sym, side, spot, t -> contractFor(sym, side, spot, t, nseData) }
+                signalAlerts(nseRows, newest)
                 Store.setLastBar(ctx, newest)
             }
-            // Live stop-loss / target between candles, using the latest traded price.
-            if (Market.isOpen(now) && mod < cfg.squareOffMin && st.positions.isNotEmpty()) engine.checkLive(st, ltp, now)
-            if (Market.isTradingDay(now) && mod >= cfg.squareOffMin && st.positions.isNotEmpty()) {
-                engine.squareOffAll(st, { s -> ltp[s] ?: data[s]?.lastOrNull()?.close }, now)
+            // MCX: 9 AM - 11:30 PM, no new trades after 11 PM, square-off 11:15 PM. Only commodities in your lists.
+            val mcxEngine = PaperEngine(cfg.copy(noNewAfterMin = 23 * 60, squareOffMin = 23 * 60 + 15), rules)
+            val newestMcx = mcxRows.maxOfOrNull { it.barTime } ?: 0L
+            if (Market.isCommodityOpen(now) && newestMcx > Store.lastMcxBar(ctx) && localDate(newestMcx) == today) {
+                mcxEngine.processBar(st, mcxData, now) { sym, side, spot, t -> contractFor(sym, side, spot, t, mcxData) }
+                signalAlerts(mcxRows, newestMcx)
+                Store.setLastMcxBar(ctx, newestMcx)
             }
-            if (Store.notifyTrades(ctx)) engine.messages.forEach { alerts += "Paper trade" to it }
+
+            // Live stop-loss / target between candles, then the square-offs, each in its own session.
+            val nseHeld = st.positions.keys.filter { !Commodities.isCommodity(it) }.toSet()
+            val mcxHeld = st.positions.keys.filter { Commodities.isCommodity(it) }.toSet()
+            if (Market.isOpen(now) && mod < cfg.squareOffMin && nseHeld.isNotEmpty())
+                engine.checkLive(st, ltp.filterKeys { it in nseHeld }, now)
+            if (Market.isCommodityOpen(now) && mod < 23 * 60 + 15 && mcxHeld.isNotEmpty())
+                mcxEngine.checkLive(st, ltp.filterKeys { it in mcxHeld }, now)
+            if (Market.isTradingDay(now) && mod >= cfg.squareOffMin && nseHeld.isNotEmpty())
+                engine.squareOffAll(st, { s -> ltp[s] ?: nseData[s]?.lastOrNull()?.close }, now, only = nseHeld)
+            if (Market.isTradingDay(now) && mod >= 23 * 60 + 15 && mcxHeld.isNotEmpty())
+                mcxEngine.squareOffAll(st, { s -> ltp[s] ?: mcxData[s]?.lastOrNull()?.close }, now, only = mcxHeld)
+            if (Store.notifyTrades(ctx)) (engine.messages + mcxEngine.messages).forEach { alerts += "Paper trade" to it }
             Store.saveState(ctx, st)
         }
         alerts.forEach { (t, b) -> Notifier.send(ctx, t, b) }
         val failed = symbols.size - quotes.size
-        val msg = "Updated ${Instant.ofEpochSecond(now).atZone(IST).format(timeFmt)} · ${rows.size} stocks" +
+        val msg = "Updated ${Instant.ofEpochSecond(now).atZone(IST).format(timeFmt)} · ${fresh.size} prices" +
             (if (failed > 0) " · $failed failed" else "")
         Store.setStatus(ctx, msg)
         return msg
@@ -188,7 +215,7 @@ object AutoLists {
                     val hit = Scanner.buyHit(sym, c, isFno = u != null) ?: continue
                     if (sym in stockSet && u?.isIndex != true) stocks += hit
                     if (u != null) {
-                        val ce = ContractPicker.pick(u, sym, "OPT", "LONG", hit.close, Pricing.historicalVol(c), today)
+                        val ce = ContractPicker.pick(u, sym, "OPT", "LONG", hit.close, Pricing.historicalVolFor(sym, c), today)
                         options += if (ce != null) hit.copy(optLabel = contractLabel(sym, ce),
                             optPremium = Pricing.optionPrice(ce, hit.close, now), lotSize = u.lotSize) else hit
                     }
@@ -246,7 +273,8 @@ class TradeWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
     override fun doWork(): Result {
         val now = Instant.now().epochSecond
         val mod = minuteOfDay(now)
-        if (!Market.isTradingDay(now) || mod < Market.OPEN || mod > Market.CLOSE + 20) return Result.success()
+        // NSE 9:15-3:30 and MCX 9:00-11:30 PM (plus a few minutes for the 11:15 PM square-off).
+        if (!Market.isTradingDay(now) || mod < 9 * 60 || mod > 23 * 60 + 45) return Result.success()
         return try {
             Runner.runCycle(applicationContext)
             AutoLists.scanIfDue(applicationContext)

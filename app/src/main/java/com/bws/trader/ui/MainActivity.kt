@@ -89,6 +89,7 @@ fun TraderApp() {
     var busy by remember { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var listIdx by rememberSaveable { mutableIntStateOf(1) }
+    var calTick by remember { mutableIntStateOf(0) }
     var openStock by rememberSaveable { mutableStateOf<String?>(null) }
 
     val say: (String) -> Unit = { m -> scope.launch { snack.showSnackbar(m) } }
@@ -143,7 +144,8 @@ fun TraderApp() {
         while (true) {
             delay(60_000)
             val t = Instant.now().epochSecond
-            if (Market.isOpen(t) || (listIdx == 6 && Market.isCommodityOpen(t))) refresh() else tick++
+            // NSE hours: every minute. MCX evening: every minute too (NSE prices are only re-fetched every 30 min then).
+            if (Market.isOpen(t) || Market.isCommodityOpen(t)) refresh() else tick++
         }
     }
 
@@ -166,7 +168,11 @@ fun TraderApp() {
         BackHandler { openStock = null; openProduct = null }
         StockScreen(
             symbol = stock, row = signals.find { it.symbol == stock }, ltp = ltp[stock],
-            position = state.positions[stock], fno = fno?.items?.get(stock), cfg = cfg, snack = snack,
+            position = state.positions[stock],
+            fno = fno?.items?.get(stock) ?: com.bws.trader.core.Commodities.underlying(
+                stock, ltp[stock] ?: signals.find { it.symbol == stock }?.close ?: 0.0, java.time.LocalDate.now(com.bws.trader.core.IST)),
+            cfg = cfg, snack = snack, calTick = calTick,
+            onCalibrate = { v, est -> val m = com.bws.trader.data.Prices.calibrate(ctx, stock, v, est); if (m.contains("now match")) { say(m); calTick++; refresh() }; m },
             initialProduct = openProduct,
             suggestedSize = { side, product -> Actions.suggestedSize(ctx, stock, side, product) },
             contractFor = { side, product, spot -> Actions.contractFor(ctx, stock, side, product, spot) },

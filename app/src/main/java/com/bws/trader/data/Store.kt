@@ -33,8 +33,18 @@ object Store {
     // ── Watchlist ──
     fun watchlist(ctx: Context): List<String> {
         val raw = p(ctx).getString("watchlist", null) ?: return DEFAULT_WATCHLIST
-        return raw.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+        return raw.split(",").map { com.bws.trader.core.Commodities.migrate(it.trim().uppercase()) }.filter { it.isNotEmpty() }.distinct()
     }
+
+    // ── MCX rupee estimates ──
+    fun usdInr(ctx: Context): Double = p(ctx).getString("usdInr", null)?.toDoubleOrNull() ?: Double.NaN
+    fun setUsdInr(ctx: Context, v: Double) = p(ctx).edit().putString("usdInr", v.toString()).apply()
+    fun calibration(ctx: Context, base: String): Double = p(ctx).getString("cal_$base", null)?.toDoubleOrNull() ?: 1.0
+    fun setCalibration(ctx: Context, base: String, v: Double) = p(ctx).edit().putString("cal_$base", v.toString()).apply()
+    fun lastMcxBar(ctx: Context) = p(ctx).getLong("lastMcxBar", 0L)
+    fun setLastMcxBar(ctx: Context, t: Long) = p(ctx).edit().putLong("lastMcxBar", t).apply()
+    fun lastNseFetch(ctx: Context) = p(ctx).getLong("lastNseFetch", 0L)
+    fun setLastNseFetch(ctx: Context, t: Long) = p(ctx).edit().putLong("lastNseFetch", t).apply()
 
     fun setWatchlist(ctx: Context, list: List<String>) {
         p(ctx).edit().putString("watchlist", list.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct().joinToString(",")).apply()
@@ -46,7 +56,7 @@ object Store {
     fun manualList(ctx: Context, idx: Int): List<String> {
         if (idx == 1) return watchlist(ctx)
         val raw = p(ctx).getString("watchlist$idx", "") ?: ""
-        return raw.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+        return raw.split(",").map { com.bws.trader.core.Commodities.migrate(it.trim().uppercase()) }.filter { it.isNotEmpty() }.distinct()
     }
 
     fun setManualList(ctx: Context, idx: Int, list: List<String>) {

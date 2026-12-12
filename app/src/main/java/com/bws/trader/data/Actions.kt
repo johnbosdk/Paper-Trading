@@ -21,11 +21,11 @@ object Actions {
     fun productName(p: String) = when (p) { "FUT" -> "futures"; "OPT" -> "options"; else -> "shares" }
 
     /** Volatility for option estimates, from the latest candles (25% if not loaded yet). */
-    fun sigma(symbol: String): Double = Runner.candleCache[symbol]?.let { Pricing.historicalVol(it) } ?: 0.25
+    fun sigma(symbol: String): Double = Runner.candleCache[symbol]?.let { Pricing.historicalVolFor(symbol, it) } ?: 0.25
 
     /** The contract a BUY (LONG) or SELL (SHORT) tap would trade right now, or null with a reason. */
     fun contractFor(ctx: Context, symbol: String, spotSide: String, product: String, spot: Double): Pair<Contract?, String?> {
-        val u = Store.fno(ctx)?.items?.get(symbol)
+        val u = Store.fno(ctx)?.items?.get(symbol) ?: com.bws.trader.core.Commodities.underlying(symbol, spot, LocalDate.now(IST))
         if (product != "EQ" && u == null) return null to "F&O data for $symbol isn't loaded. Open the F&O tab and tap Update."
         val c = ContractPicker.pick(u, symbol, product, spotSide, spot, sigma(symbol), LocalDate.now(IST))
             ?: return null to (if (product == "EQ") "$symbol is an index. Trade it as futures or options." else "No upcoming expiry found for $symbol")
@@ -39,8 +39,7 @@ object Actions {
             val st = Store.state(ctx)
             val engine = PaperEngine(Store.config(ctx))
             engine.startDay(st, now)
-            if (com.bws.trader.core.Commodities.isCommodity(symbol))
-                return "Commodities are signals-only for now. Paper trading them needs real MCX prices (a broker connection)."
+            val isMcx = com.bws.trader.core.Commodities.isCommodity(symbol)
             val row = rowFor(ctx, symbol) ?: return "No price yet for $symbol. Open its chart or tap refresh first."
             val spot = Store.ltp(ctx)[symbol] ?: row.close
             val held = st.positions[symbol]
@@ -50,7 +49,9 @@ object Actions {
                 Store.saveState(ctx, st)
                 return engine.messages.firstOrNull() ?: "Exited ${held.label}"
             }
-            if (!Market.isOpen(now)) return "Market is closed. Paper orders work 9:15 AM to 3:30 PM, Mon-Fri."
+            if (isMcx && !(Market.isCommodityOpen(now) && com.bws.trader.core.minuteOfDay(now) < 23 * 60 + 15))
+                return "MCX is closed. Commodity paper orders work 9 AM to 11:15 PM, Mon-Fri."
+            if (!isMcx && !Market.isOpen(now)) return "Market is closed. Paper orders work 9:15 AM to 3:30 PM, Mon-Fri."
             if (row.atr.isNaN() || row.atr <= 0) return "Not enough price history for $symbol yet."
             val (c, why) = contractFor(ctx, symbol, spotSide, product, spot)
             if (c == null) return why ?: "Can't trade $symbol"

@@ -131,14 +131,15 @@ fun AutoListScreen(
     }
 }
 
-/** List 6: global commodity futures that MCX follows (USD prices), with live signals. Signals only. */
+/** List 6: MCX commodities with estimated rupee prices and live signals. Tap one to trade futures / options (paper). */
 @Composable
 fun CommodityScreen(signals: List<SignalRow>, ltp: Map<String, Double>, onOpen: (String) -> Unit) {
     val bySym = signals.associateBy { it.symbol }
     Column {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text("Commodities (global futures that MCX follows)", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Muted("Prices in US dollars from COMEX / NYMEX; MCX rupee prices differ. Signals only, no paper trades.", 11)
+            Text("MCX commodities (estimated ₹ prices)", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Muted("From global futures × live USD/INR. Calibrate each once to your broker's MCX price for accuracy. " +
+                "Paper trades 9 AM - 11:15 PM; add a commodity to list 1, 4 or 5 for automatic trades.", 11)
         }
         HorizontalDivider()
         LazyColumn {
@@ -151,17 +152,17 @@ fun CommodityScreen(signals: List<SignalRow>, ltp: Map<String, Double>, onOpen: 
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(c.name, fontSize = 15.sp)
+                        Text(c.symbol, fontSize = 15.sp)
                         Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Muted(c.unit, 10)
+                            Muted("MCX · lot ${c.lotText}", 10)
                             if (r == null) Chip("NO DATA", Color.Gray)
                             else ActionChip(r.action.ifEmpty { when (r.signal) { 1 -> "BUY NOW"; -1 -> "SELL NOW"; else -> "WAIT" } })
                         }
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(if (price == null) "--" else "$ " + money(price), fontSize = 15.sp, color = pnlColor(pct))
-                        Muted("${signed(pct)}%", 11)
+                        Text(if (price == null) "--" else "₹ " + money(price), fontSize = 15.sp, color = pnlColor(pct))
+                        Muted("${c.unit} · ${signed(pct)}%", 11)
                     }
                 }
                 HorizontalDivider()

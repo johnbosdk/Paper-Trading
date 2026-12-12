@@ -60,7 +60,7 @@ import com.bws.trader.core.SignalRow
 import com.bws.trader.core.contractLabel
 import com.bws.trader.core.isIndexSymbol
 import com.bws.trader.data.Runner
-import com.bws.trader.data.Yahoo
+import com.bws.trader.data.Prices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -77,11 +77,14 @@ fun StockScreen(
     contractFor: (spotSide: String, product: String, spot: Double) -> Pair<Contract?, String?>,
     onBack: () -> Unit, onOrder: (spotSide: String, size: Int, product: String) -> Unit,
     onExit: () -> Unit, inWatch: Boolean, onToggleWatch: () -> Unit,
+    onCalibrate: (mcxPrice: Double, estimate: Double) -> String = { _, _ -> "" },
+    calTick: Int = 0,
 ) {
-    val candles by produceState(initialValue = Runner.candleCache[symbol], symbol) {
-        if (value == null) {
+    val appCtx = LocalContext.current.applicationContext
+    val candles by produceState(initialValue = Runner.candleCache[symbol], symbol, calTick) {
+        if (value == null || calTick > 0) {
             value = withContext(Dispatchers.IO) {
-                runCatching { Yahoo.quote(symbol, Instant.now().epochSecond).candles }.getOrNull()
+                runCatching { Prices.quote(appCtx, symbol, Instant.now().epochSecond).candles }.getOrNull()
             }?.also { if (it.isNotEmpty()) Runner.candleCache[symbol] = it }
         }
     }
@@ -92,12 +95,13 @@ fun StockScreen(
             when {
                 fno == null -> "EQ"
                 initialProduct != null -> initialProduct
-                isIndex -> if (cfg.fnoMode == "EQ") "FUT" else cfg.fnoMode
+                isIndex || fno.isCommodity -> if (cfg.fnoMode == "EQ") "FUT" else cfg.fnoMode
                 else -> cfg.fnoMode
             },
         )
     }
     var orderSide by remember { mutableStateOf<String?>(null) }
+    var calOpen by remember { mutableStateOf(false) }
     val sig = remember(row, candles) { row ?: candles?.takeIf { it.size > 200 }?.let { Indicators.snapshot(symbol, it) } }
     val price = ltp ?: sig?.close
     val chg = if (price != null && sig != null && sig.prevClose > 0) price - sig.prevClose else 0.0
@@ -128,8 +132,8 @@ fun StockScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                 Column(Modifier.weight(1f)) {
-                    Text(commodity?.name ?: symbol, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                    if (commodity != null) Muted("Global futures (${commodity.yahoo}) · ${commodity.unit} · signals only", 11)
+                    Text(commodity?.let { "${it.symbol} · ${it.name}" } ?: symbol, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                    if (commodity != null) Muted("MCX · ${commodity.unit} · lot ${commodity.lotText} · estimated ₹ price", 11)
                     else Muted("${if (isIndex) "INDEX" else "NSE"}${if (fno != null) " · F&O · lot ${fno.lotSize}" else ""} · 15 min candles", 11)
                 }
                 TextButton(onClick = onToggleWatch) {
@@ -137,8 +141,11 @@ fun StockScreen(
                 }
             }
             Column(Modifier.padding(horizontal = 16.dp)) {
-                Text((if (commodity != null) "$ " else "") + money(price), fontSize = 30.sp, color = pnlColor(chg))
-                if (commodity != null) Muted("MCX follows this price's direction; the MCX rupee price differs (currency and duty).", 11)
+                Text((if (commodity != null) "₹ " else "") + money(price), fontSize = 30.sp, color = pnlColor(chg))
+                if (commodity != null) {
+                    Muted("Estimated from ${commodity.yahoo} × USD/INR. Tap Calibrate once to match the MCX price at your broker.", 11)
+                    TextButton(onClick = { calOpen = true }) { Text("Calibrate to MCX price", color = Accent, fontSize = 13.sp) }
+                }
                 Muted("${signed(chg)} (${signed(pct)}%) today", 13)
                 Spacer(Modifier.height(12.dp))
                 val ctx = LocalContext.current
@@ -149,7 +156,8 @@ fun StockScreen(
                 if (chartView == "TV") {
                     TradingViewChart(symbol)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Muted("TradingView chart · NSE data may be delayed · BUY/SELL markers are on Signals chart", 11)
+                        Muted("TradingView's own chart (free accounts see NSE delayed ~15 min). Sign in here once to use your " +
+                            "layouts and add the BWS indicator. App BUY/SELL markers are on the Signals chart.", 11)
                     }
                     TextButton(onClick = { runCatching { openInTradingView(ctx, symbol) } }) {
                         Text("Open in TradingView app (add the BWS indicator there)", color = Accent, fontSize = 13.sp)
@@ -197,7 +205,7 @@ fun StockScreen(
                 if (fno != null) {
                     Section("Trade as") {}
                     Segmented(listOf("EQ" to "Shares", "FUT" to "Futures", "OPT" to "Options"), product,
-                        enabled = { it != "EQ" || !isIndex }) { product = it }
+                        enabled = { it != "EQ" || !(isIndex || fno.isCommodity) }) { product = it }
                     Spacer(Modifier.height(8.dp))
                     if (price != null) ContractInfo(product, price, fno, cfg, contractFor, now)
                     if (fno.chain.isNotEmpty() && price != null) OptionChain(symbol, fno, price, candles, now)
@@ -220,6 +228,40 @@ fun StockScreen(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (calOpen && commodity != null) {
+        var txt by remember { mutableStateOf("") }
+        var msg by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { calOpen = false },
+            title = { Text("Calibrate ${commodity.symbol}") },
+            text = {
+                Column {
+                    Text("Enter the current MCX price from your broker app (${commodity.unit}).", fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = txt, onValueChange = { v -> txt = v.filter { it.isDigit() || it == '.' }; msg = null },
+                        label = { Text("MCX price") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Muted("App estimate now: ₹ ${money(price)}", 12)
+                    msg?.let { Text(it, color = Down, fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val v = txt.toDoubleOrNull()
+                    if (v == null || price == null) msg = "Enter a price"
+                    else {
+                        val r = onCalibrate(v, price)
+                        if (r.contains("now match")) calOpen = false else msg = r
+                    }
+                }) { Text("Save", color = Accent) }
+            },
+            dismissButton = { TextButton(onClick = { calOpen = false }) { Text("Cancel") } },
+        )
     }
 
     orderSide?.let { side ->
@@ -354,7 +396,7 @@ private fun ContractInfo(
 
 @Composable
 private fun OptionChain(symbol: String, u: FnoUnderlying, spot: Double, candles: List<Candle>?, now: Long) {
-    val sigma = candles?.let { Pricing.historicalVol(it) } ?: 0.25
+    val sigma = candles?.let { Pricing.historicalVolFor(symbol, it) } ?: 0.25
     val expiry = Pricing.nextExpiry(u.optExpiries, LocalDate.now(IST)) ?: u.optExpiries.firstOrNull() ?: return
     val nseExpiry = u.optExpiries.firstOrNull() ?: expiry
     val atm = Pricing.atmStrike(u, symbol, spot)

@@ -24,6 +24,7 @@ data class FnoUnderlying(
     val optExpiries: List<String>,
     val underlyingPx: Double,
     val chain: List<ChainRow>,          // nearest option expiry only
+    val isCommodity: Boolean = false,   // MCX contract (prices estimated in rupees)
 )
 
 data class FnoData(val asOf: String, val items: Map<String, FnoUnderlying>)
@@ -69,14 +70,18 @@ object Pricing {
         round05(blackScholes(spot, c.strike, yearsToExpiry(c.expiry, nowSec), c.sigma, c.optType == "CE"))
 
     /** Annualised volatility from 15-minute closes (25 candles a day). */
-    fun historicalVol(c: List<Candle>, bars: Int = 500): Double {
+    fun historicalVol(c: List<Candle>, bars: Int = 500, barsPerDay: Double = 25.0): Double {
         val closes = c.takeLast(bars + 1).map { it.close }
         if (closes.size < 30) return 0.25
         val r = closes.zipWithNext { a, b -> ln(b / a) }
         val mean = r.average()
         val sd = sqrt(r.sumOf { (it - mean) * (it - mean) } / (r.size - 1))
-        return (sd * sqrt(25.0 * 252)).coerceIn(0.08, 1.5)
+        return (sd * sqrt(barsPerDay * 252)).coerceIn(0.08, 1.5)
     }
+
+    /** Commodities trade ~23 hours on global markets (~92 fifteen-minute candles a day). */
+    fun historicalVolFor(symbol: String, c: List<Candle>) =
+        historicalVol(c, barsPerDay = if (Commodities.isCommodity(symbol)) 92.0 else 25.0)
 
     fun round05(x: Double) = (x * 20).roundToLong() / 20.0
 
@@ -195,16 +200,15 @@ fun isIndexSymbol(s: String) = s in INDEX_SYMBOLS
 object ContractPicker {
     /** Product for automatic trades: F&O mode applies to F&O names only; indices can't be bought as shares. */
     fun autoProduct(u: FnoUnderlying?, symbol: String, mode: String): String = when {
-        Commodities.isCommodity(symbol) -> "NONE"       // commodities are signals-only for now
-        u == null -> if (isIndexSymbol(symbol)) "NONE" else "EQ"
-        mode == "EQ" && u.isIndex -> "FUT"
+        u == null -> if (isIndexSymbol(symbol) || Commodities.isCommodity(symbol)) "NONE" else "EQ"
+        mode == "EQ" && (u.isIndex || u.isCommodity) -> "FUT"
         else -> mode
     }
 
     fun pick(
         u: FnoUnderlying?, symbol: String, product: String, spotSide: String, spot: Double, sigma: Double, today: LocalDate,
-    ): Contract? = if (Commodities.isCommodity(symbol)) null else when (product) {
-        "EQ" -> if (u?.isIndex == true || isIndexSymbol(symbol)) null else Contract()
+    ): Contract? = when (product) {
+        "EQ" -> if (u?.isIndex == true || u?.isCommodity == true || isIndexSymbol(symbol) || Commodities.isCommodity(symbol)) null else Contract()
         "FUT" -> u?.let { x -> Pricing.nextExpiry(x.futExpiries, today)?.let { Contract("FUT", x.lotSize, expiry = it) } }
         "OPT" -> u?.let { x ->
             Pricing.nextExpiry(x.optExpiries, today)?.let { exp ->

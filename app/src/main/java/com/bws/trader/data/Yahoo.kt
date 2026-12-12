@@ -21,6 +21,7 @@ object Yahoo {
     /** Yahoo ticker for an NSE symbol. Only NIFTY and BANKNIFTY index prices are available from Yahoo. */
     fun ticker(symbol: String) = when (symbol) {
         in com.bws.trader.core.Commodities.ALL.map { it.symbol } -> com.bws.trader.core.Commodities.get(symbol)!!.yahoo
+        "USDINR" -> "INR=X"
         "NIFTY" -> "^NSEI"
         "BANKNIFTY" -> "^NSEBANK"
         else -> "$symbol.NS"

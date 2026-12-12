@@ -248,7 +248,7 @@ fun WatchlistScreen(
                             Text(sym, fontSize = 15.sp)
                             Spacer(Modifier.height(4.dp))
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Muted(if (u?.isIndex == true) "INDEX" else "NSE", 10)
+                                Muted(if (u?.isIndex == true) "INDEX" else if (com.bws.trader.core.Commodities.isCommodity(sym)) "MCX" else "NSE", 10)
                                 if (!r?.action.isNullOrEmpty()) ActionChip(r!!.action) else SignalChip(r?.signal)
                                 if (u != null) Chip("F&O", Color(0xFF8E5BD8))
                                 if (sym in holding) Chip("HOLDING", Accent)
@@ -349,7 +349,7 @@ fun OrdersScreen(orders: List<Order>) {
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(o.label, fontSize = 15.sp)
-                    Muted("${if (o.product == "EQ") "NSE" else "NFO"} · MIS · ${o.tag}", 11)
+                    Muted("${if (com.bws.trader.core.Commodities.isCommodity(o.symbol)) "MCX" else if (o.product == "EQ") "NSE" else "NFO"} · MIS · ${o.tag}", 11)
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Muted(dateTime(o.time), 11)

@@ -50,11 +50,15 @@ If the run shows a red cross, open it, copy the error text, and send it to Claud
   list 3 scans all F&O stocks plus NIFTY and BANKNIFTY and suggests the at-the-money CE to buy (estimated premium).
 - Each scan downloads roughly 4-10 MB, so Wi-Fi is best. Turn it off in Account > Settings.
 
-## List 6: Commodities
-- Gold, silver, crude oil, natural gas, copper and aluminium with live BUY / HOLD / SELL signals and charts.
-- Prices are the global futures MCX follows (COMEX / NYMEX, in US dollars). Direction tracks MCX, but the MCX rupee
-  price differs (currency and import duty). Signals only: no paper trades until real MCX prices are connected via a broker.
-- Refreshes every minute while list 6 is open during MCX hours (about 9 AM - 11:30 PM).
+## List 6: MCX commodities (F&O in rupees)
+- GOLD, GOLDM, SILVER, SILVERM, CRUDEOIL, CRUDEOILM, NATURALGAS, NATGASMINI, COPPER, ALUMINIUM with live signals.
+- Prices are ESTIMATED in rupees: global future (COMEX/NYMEX) × live USD/INR × MCX unit (₹/10 g, ₹/kg, ₹/barrel,
+  ₹/mmBtu) × typical duty premium. Tap **Calibrate to MCX price** on a commodity once and enter the MCX price from
+  your broker; the app then tracks that level (big and mini contracts share one calibration).
+- Trade futures (lots, ~20% margin) or options (bought CE / PE, estimated premiums) on paper, 9 AM - 11:15 PM;
+  no new auto trades after 11 PM; MCX positions square off at 11:15 PM (NSE ones still at 3:15 PM).
+- Lot sizes and expiry dates follow MCX's usual contract rules but are approximate: check them with your broker.
+- Add a commodity to list 1, 4 or 5 (+ Watchlist on its screen) to let the bot trade its signals automatically.
 
 ## Signals: BUY NOW / HOLD / SELL NOW / STAY OUT / WAIT
 - **BUY NOW**: a buy signal fired on the last closed 15-min candle. **HOLD**: an earlier BUY is still in force.
