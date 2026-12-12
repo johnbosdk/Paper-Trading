@@ -16,6 +16,13 @@ Virtual money only. No real orders are placed. Not investment advice.
 5. Copy the APK to your phone and install it (allow "Install unknown apps").
 If the run shows a red cross, open it, copy the error text, and send it to Claude to fix.
 
+### Updating the app
+Every build is signed with the same key (`app/bws-shared.jks`) and gets a higher version number, so a new APK
+installs over the old one and keeps your watchlists and paper trades. (One-time exception: the first build with
+this key needs one last uninstall of the older app.) Keep this key in the project; if it's lost or changed, the
+next update needs an uninstall again. Because the repository is public, consider making it Private
+(Settings > General) so nobody else can sign apps with this key.
+
 ## Or build the APK with Android Studio (about 30 minutes, mostly downloads)
 1. Install **Android Studio** (free): https://developer.android.com/studio
 2. Unzip `BWSTrader.zip`. In Android Studio choose **Open** and select the `BWSTrader` folder.

@@ -12,15 +12,31 @@ android {
         applicationId = "com.bws.trader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // Every GitHub build gets a higher version number, so Android installs it as an update.
+        val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionCode = build
+        versionName = "1.0.$build"
+    }
+
+    // One fixed signing key for every build (GitHub or your PC), so new versions update the
+    // installed app instead of needing an uninstall. Personal use only: anyone with this
+    // repository could sign an app that your phone would accept as an update.
+    signingConfigs {
+        create("shared") {
+            storeFile = file("bws-shared.jks")
+            storePassword = "bwstrader"
+            keyAlias = "bws"
+            keyPassword = "bwstrader"
+        }
     }
 
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("shared")
+        }
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so you can install the release APK on your own phone.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("shared")
         }
     }
     compileOptions {

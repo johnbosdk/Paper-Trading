@@ -21,13 +21,14 @@ import androidx.compose.ui.viewinterop.AndroidView
  * TradingView symbol. NSE stocks: TradingView writes M&M as M_M and BAJAJ-AUTO as BAJAJ_AUTO.
  * Commodities: the MCX continuous future (e.g. MCX:GOLD1!).
  */
-fun tradingViewSymbol(symbol: String): String {
-    com.bws.trader.core.Commodities.get(symbol)?.let { return it.tvMcx }
+fun tradingViewSymbol(symbol: String, global: Boolean = false): String {
+    com.bws.trader.core.Commodities.get(symbol)?.let { return if (global) it.tvGlobal else it.tvMcx }
     return "NSE:" + symbol.replace('&', '_').replace('-', '_')
 }
 
-fun tradingViewUrl(symbol: String) =
-    "https://in.tradingview.com/chart/?symbol=" + Uri.encode(tradingViewSymbol(symbol)) + "&interval=15"
+/** global = for commodities, the COMEX / NYMEX future (no sign-in needed) instead of MCX (TradingView sign-in needed). */
+fun tradingViewUrl(symbol: String, global: Boolean = false) =
+    "https://in.tradingview.com/chart/?symbol=" + Uri.encode(tradingViewSymbol(symbol, global)) + "&interval=15"
 
 /** Opens the stock in the TradingView app if installed, otherwise in the browser. */
 fun openInTradingView(ctx: Context, symbol: String) {
@@ -40,7 +41,7 @@ fun openInTradingView(ctx: Context, symbol: String) {
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
-fun TradingViewChart(symbol: String) {
+fun TradingViewChart(symbol: String, global: Boolean = false) {
     AndroidView(
         modifier = Modifier.fillMaxWidth().height(560.dp),
         factory = { c ->
@@ -63,14 +64,14 @@ fun TradingViewChart(symbol: String) {
                 }
                 // Let the chart get pan/zoom gestures instead of the page scrolling.
                 setOnTouchListener { v, _ -> v.parent?.requestDisallowInterceptTouchEvent(true); false }
-                loadUrl(tradingViewUrl(symbol))
-                tag = symbol
+                loadUrl(tradingViewUrl(symbol, global))
+                tag = "$symbol|$global"
             }
         },
         update = { w ->
-            if (w.tag != symbol) {
-                w.tag = symbol
-                w.loadUrl(tradingViewUrl(symbol))
+            if (w.tag != "$symbol|$global") {
+                w.tag = "$symbol|$global"
+                w.loadUrl(tradingViewUrl(symbol, global))
             }
         },
     )

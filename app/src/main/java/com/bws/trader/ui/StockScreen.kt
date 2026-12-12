@@ -154,10 +154,22 @@ fun StockScreen(
                 Spacer(Modifier.height(8.dp))
                 val c = candles
                 if (chartView == "TV") {
-                    TradingViewChart(symbol)
+                    var tvGlobal by remember(symbol) { mutableStateOf(false) }
+                    if (commodity != null) {
+                        Segmented(listOf("MCX" to "MCX chart (₹)", "GLOBAL" to "Global chart (USD)"),
+                            if (tvGlobal) "GLOBAL" else "MCX") { tvGlobal = it == "GLOBAL" }
+                        Spacer(Modifier.height(6.dp))
+                        Muted(
+                            if (tvGlobal) "${commodity.tvGlobal}: the global future the app's ₹ estimate is based on. No sign-in needed."
+                            else "TradingView shows MCX only to signed-in users: tap Sign in on the chart page once (a free account works). " +
+                                "If it stays empty, use Global chart.", 11,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    TradingViewChart(symbol, global = tvGlobal)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Muted("TradingView's own chart (free accounts see NSE delayed ~15 min). Sign in here once to use your " +
-                            "layouts and add the BWS indicator. App BUY/SELL markers are on the Signals chart.", 11)
+                        Muted("TradingView's own chart. Its Buy/Sell buttons are TradingView's, not this app's: use the app's BUY / SELL " +
+                            "below for paper trades. Free accounts see delayed prices with no bid/ask spread.", 11)
                     }
                     TextButton(onClick = { runCatching { openInTradingView(ctx, symbol) } }) {
                         Text("Open in TradingView app (add the BWS indicator there)", color = Accent, fontSize = 13.sp)
