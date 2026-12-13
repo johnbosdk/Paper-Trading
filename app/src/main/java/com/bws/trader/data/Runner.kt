@@ -57,6 +57,8 @@ object Market {
 object Runner {
     /** Last downloaded candles, kept in memory for charts. */
     val candleCache = ConcurrentHashMap<String, List<Candle>>()
+    /** 52-week highs of NSE stocks (from Yahoo), for the A+ strategies F and H. */
+    val high52 = ConcurrentHashMap<String, Double>()
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
 
     @Synchronized
@@ -91,6 +93,7 @@ object Runner {
         val rules = Rules()
         val all = quotes.mapValues { it.value.candles }.filterValues { it.size > rules.long }
         all.forEach { (s, c) -> candleCache[s] = c }
+        quotes.forEach { (s, q) -> if (!Commodities.isCommodity(s) && !q.high52.isNaN()) high52[s] = q.high52 }
         val fresh = all.map { (s, c) -> Indicators.snapshot(s, c, rules) }
         val rows = (prevRows + fresh.associateBy { it.symbol }).values.toList()   // keep rows not refreshed this time
         val inLists = Store.allManual(ctx).toSet() + held
@@ -147,7 +150,7 @@ object Runner {
             if (Market.isOpen(now) && newest > Store.lastBar(ctx) && localDate(newest) == today) {
                 val bench = all["NIFTY"] ?: candleCache["NIFTY"]
                 engine.processBar(st, nseData, now, allow = { sym, side ->
-                    nseData[sym]?.let { Strategy.blockReason(cfg.strategy, it, if (sym == "NIFTY") null else bench, side) == null } ?: false
+                    nseData[sym]?.let { Strategy.blockReason(cfg.strategy, it, if (sym == "NIFTY") null else bench, side, high52 = high52[sym]) == null } ?: false
                 }) { sym, side, spot, t -> contractFor(sym, side, spot, t, nseData) }
                 signalAlerts(nseRows, newest)
                 Store.setLastBar(ctx, newest)

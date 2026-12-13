@@ -8,7 +8,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 /** Price data. ltp = latest traded price; candles = CLOSED 15-minute candles only. */
-class Quote(val symbol: String, val ltp: Double, val candles: List<Candle>)
+class Quote(val symbol: String, val ltp: Double, val candles: List<Candle>, val high52: Double = Double.NaN)
 
 /**
  * Yahoo Finance 15-minute candles for NSE stocks (symbol + ".NS").
@@ -55,7 +55,7 @@ object Yahoo {
                 if (t + BAR_SEC <= nowSec) closed.add(candle)
             }
             val ltp = meta?.optDouble("regularMarketPrice", lastClose) ?: lastClose
-            return Quote(symbol, if (ltp.isNaN()) lastClose else ltp, closed)
+            return Quote(symbol, if (ltp.isNaN()) lastClose else ltp, closed, meta?.optDouble("fiftyTwoWeekHigh") ?: Double.NaN)
         } finally {
             conn.disconnect()
         }

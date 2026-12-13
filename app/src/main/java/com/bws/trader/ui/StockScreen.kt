@@ -227,8 +227,12 @@ fun StockScreen(
                     if (cfg.strategy != "A" && c2 != null) {
                         val side = if (sig.isShortPlan) "SHORT" else "LONG"
                         val bench = if (commodity != null || symbol == "NIFTY") null else Runner.candleCache["NIFTY"]
-                        val why = remember(c2, cfg.strategy, side) { com.bws.trader.core.Strategy.blockReason(cfg.strategy, c2, bench, side) }
+                        val why = remember(c2, cfg.strategy, side) { com.bws.trader.core.Strategy.blockReason(cfg.strategy, c2, bench, side, high52 = Runner.high52[symbol]) }
                         Detail("Strategy ${cfg.strategy} check", if (why == null) "auto-trade allowed" else "blocked: $why")
+                    }
+                    if (cfg.strategy == "G" || cfg.strategy == "H") {
+                        val risk = kotlin.math.abs(sig.entry - sig.stop)
+                        Detail("Quick target (${cfg.strategy})", money(if (sig.isShortPlan) sig.entry - 0.5 * risk else sig.entry + 0.5 * risk))
                     }
                     val d2 = daily
                     if (swingOn && d2 != null && d2.size > 200) {
@@ -236,7 +240,7 @@ fun StockScreen(
                             val a = com.bws.trader.core.Indicators.analyze(d2, com.bws.trader.core.Rules(), false)
                             val act = com.bws.trader.core.Indicators.marks(a.state).action
                             val why = com.bws.trader.core.Strategy.blockReason(cfg.strategy, d2, Store.dailyCache["NIFTY"], "LONG",
-                                com.bws.trader.core.Rules(), 63)
+                                com.bws.trader.core.Rules(), 63, daily = true)
                             val stop = d2.last().close - (if (com.bws.trader.core.Strategy.usesTrailing(cfg.strategy)) 2.5 else 1.5) * a.atr.last()
                             Triple(act, why, stop)
                         }

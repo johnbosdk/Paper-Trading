@@ -170,6 +170,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         lastError = null
         val slipMul = if (atLimit) 0.0 else 1.0   // a limit order fills at its price, no slippage
         val risk = rules.slMult * atr
+        val rr = Strategy.rr(cfg.strategy, rules.rr)     // G / H: quick target at half the risk
         if (risk.isNaN() || risk <= 0) { lastError = "Not enough price history"; return false }
         if (sym in st.positions) { lastError = "Already holding $sym"; return false }
         val c = contract
@@ -181,7 +182,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 val slip = spot * cfg.slippagePct / 100 * slipMul
                 val entry = r2(if (spotSide == "LONG") spot + slip else spot - slip)
                 val sl = r2(if (spotSide == "LONG") entry - risk else entry + risk)
-                val tp = r2(if (spotSide == "LONG") entry + rules.rr * risk else entry - rules.rr * risk)
+                val tp = r2(if (spotSide == "LONG") entry + rr * risk else entry - rr * risk)
                 p = Position(sym, spotSide, qty, entry, sl, tp, now, barTime, source, spotEntry = spot)
             }
             "FUT" -> {
@@ -193,7 +194,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 if (entry * qty * cfg.futMarginPct / 100 > available(st)) { lastError = "Not enough virtual margin"; return false }
                 p = Position(sym, spotSide, qty, entry,
                     r2(if (spotSide == "LONG") spot - risk else spot + risk),
-                    r2(if (spotSide == "LONG") spot + rules.rr * risk else spot - rules.rr * risk),
+                    r2(if (spotSide == "LONG") spot + rr * risk else spot - rr * risk),
                     now, barTime, source, "FUT", c.lotSize, expiry = c.expiry, spotEntry = spot)
             }
             "OPT" -> {
@@ -207,7 +208,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 val bull = c.optType == "CE"
                 p = Position(sym, "LONG", qty, entry,
                     r2(if (bull) spot - risk else spot + risk),
-                    r2(if (bull) spot + rules.rr * risk else spot - rules.rr * risk),
+                    r2(if (bull) spot + rr * risk else spot - rr * risk),
                     now, barTime, source, "OPT", c.lotSize, c.optType, c.strike, c.expiry, c.sigma, spot)
             }
             else -> { lastError = "Unknown product"; return false }
@@ -403,7 +404,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 continue
             }
             if (!buyEv || lossHit || !cfg.autoTrade || st.positions.size >= cfg.maxPositions) continue
-            if (Strategy.blockReason(cfg.strategy, c, if (sym == "NIFTY") null else bench, "LONG", rules, cfg.swingRsBars) != null) continue
+            if (Strategy.blockReason(cfg.strategy, c, if (sym == "NIFTY") null else bench, "LONG", rules, cfg.swingRsBars, daily = true) != null) continue
             open(st, sym, "LONG", px, atr, now, last.time, "swing signal", null, Contract(), swing = true)
         }
     }

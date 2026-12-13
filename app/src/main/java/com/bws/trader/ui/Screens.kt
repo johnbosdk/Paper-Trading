@@ -559,7 +559,8 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     Spacer(Modifier.height(8.dp))
     Text("Strategy for automatic trades", fontWeight = FontWeight.Medium)
     Muted("Same letters as the 5-year comparison (india_stocks_analyzer.py --compare). Pick the version that tested best. " +
-        "Your own Buy/Sell taps are never blocked.", 12)
+        "Your own Buy/Sell taps are never blocked, but they do get the strategy's target (G, H) or trailing stop (D, E, F). " +
+        "The tests used daily candles: on 15-minute candles F, G and H are untested.", 12)
     com.bws.trader.core.Strategy.NAMES.forEach { (key, label) ->
         Row(Modifier.fillMaxWidth().clickable { strategy = key }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.RadioButton(selected = strategy == key, onClick = { strategy = key })
@@ -571,7 +572,11 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
                         "B" -> "Only when the stock and NIFTY are above their 200-candle average (shorts: below)."
                         "C" -> "B, and the stock beat NIFTY over the last ~5 sessions (shorts: did worse)."
                         "D" -> "Every signal, but no fixed target: the stop trails 2.5× ATR behind the price."
-                        else -> "C entries with D's trailing stop."
+                        "E" -> "C entries with D's trailing stop. 5-year test: 35% wins, best reliable profit."
+                        "F" -> "E, but only when all 6 points agree, volume is above average and the price is within 10% of the " +
+                            "52-week high. Test: 42% wins but only 50 trades in 5 years (too few to trust)."
+                        "G" -> "C entries, target at half the stop distance. Test: ~70% wins but almost no profit after costs."
+                        else -> "F's A+ entries with G's quick target. Test: 64% wins and it LOST money."
                     }, 11,
                 )
             }

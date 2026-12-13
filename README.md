@@ -73,6 +73,22 @@ A current rules · B trend filter (stock and NIFTY above their 200-candle averag
 D trailing stop (no fixed target, stop trails 2.5× ATR) · E trend + strength + trailing. Default A. The stock screen shows
 whether the chosen strategy would allow an automatic trade right now. Manual Buy/Sell is never blocked.
 
+## Strategies F, G and H
+- **F · A+ only:** E, plus all 6 points must agree, volume must be above average, and the price must be within 10% of the 52-week high. Uses the trailing stop.
+- **G · High win-rate:** C entries with a quick target at half the stop distance.
+- **H:** F's A+ entries with G's quick target.
+
+5-year test (daily candles, F&O stocks):
+
+| Version | Win rate | Notes |
+|---|---|---|
+| F | 42% | only 50 trades |
+| G | ~70% | almost no profit after costs |
+| H | 64% | lost money |
+| E | 35% | best reliable profit |
+
+Switch any time in Account › Settings. The choice applies to new trades.
+
 ## Swing mode (Account > Settings)
 Turn on **Swing mode for shares** to trade shares the way the 5-year test did, on daily candles:
 - Each trading morning after 9:15, the app checks yesterday's completed daily candle of every stock in your lists 1, 4 and 5.
