@@ -60,4 +60,34 @@ object Yahoo {
             conn.disconnect()
         }
     }
+
+    /** Daily candles of COMPLETED days only (today's unfinished day is dropped), ~2 years. Used by swing mode. */
+    fun daily(symbol: String, nowSec: Long, range: String = "2y"): List<Candle> {
+        val enc = URLEncoder.encode(ticker(symbol), "UTF-8")
+        val url = URL("https://query1.finance.yahoo.com/v8/finance/chart/$enc?range=$range&interval=1d&includePrePost=false")
+        val conn = url.openConnection() as HttpURLConnection
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 20_000
+        try {
+            if (conn.responseCode != 200) throw IOException("HTTP ${conn.responseCode} for $symbol")
+            val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                .getJSONObject("chart").getJSONArray("result").getJSONObject(0)
+            val ts = res.optJSONArray("timestamp") ?: return emptyList()
+            val q = res.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0)
+            val o = q.getJSONArray("open"); val h = q.getJSONArray("high")
+            val l = q.getJSONArray("low"); val c = q.getJSONArray("close"); val v = q.getJSONArray("volume")
+            val today = com.bws.trader.core.localDate(nowSec)
+            val out = ArrayList<Candle>(ts.length())
+            for (i in 0 until ts.length()) {
+                if (o.isNull(i) || h.isNull(i) || l.isNull(i) || c.isNull(i)) continue
+                val t = ts.getLong(i)
+                if (com.bws.trader.core.localDate(t) >= today) continue
+                out.add(Candle(t, o.getDouble(i), h.getDouble(i), l.getDouble(i), c.getDouble(i), if (v.isNull(i)) 0.0 else v.getDouble(i)))
+            }
+            return out
+        } finally {
+            conn.disconnect()
+        }
+    }
 }

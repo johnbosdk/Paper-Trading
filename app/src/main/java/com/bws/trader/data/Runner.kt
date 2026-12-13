@@ -27,6 +27,7 @@ import com.bws.trader.core.Indicators
 import com.bws.trader.core.PaperEngine
 import com.bws.trader.core.Pricing
 import com.bws.trader.core.ScanHit
+import com.bws.trader.core.Strategy
 import com.bws.trader.core.Scanner
 import com.bws.trader.core.contractLabel
 import com.bws.trader.core.Rules
@@ -64,7 +65,8 @@ object Runner {
         // Lists plus anything held, so stop-losses are watched even after a stock leaves a list.
         val held = synchronized(Store.lock) { Store.state(ctx).let { it.positions.keys + it.pending.map { o -> o.symbol } }.toList() }
         val prevRows = Store.signals(ctx).associateBy { it.symbol }
-        val nseWanted = (Store.allManual(ctx) + held).filter { !Commodities.isCommodity(it) }.distinct()
+        // NIFTY is always fetched: the trend / strength strategies compare every stock with it.
+        val nseWanted = (Store.allManual(ctx) + held + "NIFTY").filter { !Commodities.isCommodity(it) }.distinct()
         // After the NSE close, NSE prices don't change: refresh them at most every 30 minutes (or for new symbols).
         val nseDue = Market.isOpen(now) || now - Store.lastNseFetch(ctx) > 1800 || nseWanted.any { it !in prevRows }
         val symbols = ((if (nseDue) nseWanted else emptyList()) + Commodities.ALL.map { it.symbol }).distinct()
@@ -91,11 +93,29 @@ object Runner {
         all.forEach { (s, c) -> candleCache[s] = c }
         val fresh = all.map { (s, c) -> Indicators.snapshot(s, c, rules) }
         val rows = (prevRows + fresh.associateBy { it.symbol }).values.toList()   // keep rows not refreshed this time
-        val nseData = all.filterKeys { !Commodities.isCommodity(it) }
-        val mcxData = all.filterKeys { Commodities.isCommodity(it) && (it in Store.allManual(ctx) || it in held) }
-        val nseRows = fresh.filter { !Commodities.isCommodity(it.symbol) }
+        val inLists = Store.allManual(ctx).toSet() + held
+        // Only stocks in your lists (or held) are traded; NIFTY is fetched as the benchmark either way.
+        val nseData = all.filterKeys { !Commodities.isCommodity(it) && it in inLists }
+        val mcxData = all.filterKeys { Commodities.isCommodity(it) && it in inLists }
+        val nseRows = fresh.filter { !Commodities.isCommodity(it.symbol) && it.symbol in inLists }
         val mcxRows = fresh.filter { Commodities.isCommodity(it.symbol) && it.symbol in mcxData }
         val ltp = Store.ltp(ctx) + quotes.mapValues { it.value.ltp }.filterValues { !it.isNaN() }
+
+        // Swing mode: daily candles (completed days) downloaded once each trading morning, outside the lock.
+        val swingDaily: Map<String, List<Candle>>? = run {
+            if (!Store.config(ctx).swing || !Market.isOpen(now) || Store.lastSwingDay(ctx) == localDate(now).toString()) return@run null
+            val swingSyms = (Store.allManual(ctx).filter { !Commodities.isCommodity(it) && !com.bws.trader.core.isIndexSymbol(it) } +
+                held.filter { !Commodities.isCommodity(it) } + "NIFTY").distinct()
+            val daily = ConcurrentHashMap<String, List<Candle>>()
+            val dp = Executors.newFixedThreadPool(6)
+            try {
+                swingSyms.map { s -> dp.submit(Runnable { runCatching { daily[s] = Yahoo.daily(s, now) } }) }.forEach { it.get() }
+            } finally {
+                dp.shutdown()
+            }
+            daily.forEach { (s, c) -> Store.dailyCache[s] = c }
+            daily.takeIf { it.containsKey("NIFTY") && it.size >= swingSyms.size / 2 }   // retry next cycle if the download mostly failed
+        }
 
         val alerts = mutableListOf<Pair<String, String>>()
         synchronized(Store.lock) {
@@ -113,7 +133,7 @@ object Runner {
                     val product = ContractPicker.autoProduct(u, sym, cfg.fnoMode)
                     ContractPicker.pick(u, sym, product, side, spot,
                         candles[sym]?.let { Pricing.historicalVolFor(sym, it) } ?: 0.25, localDate(t))
-                }
+                }?.takeIf { !(cfg.swing && it.product == "EQ") }   // swing mode: shares trade on daily candles only
             fun signalAlerts(list: List<com.bws.trader.core.SignalRow>, newest: Long) {
                 if (!Store.notifySignals(ctx)) return
                 list.filter { it.newSignal && it.barTime == newest }.forEach { r ->
@@ -125,15 +145,28 @@ object Runner {
             // NSE: 9:15 AM - 3:30 PM, no new trades after 2:45, square-off 3:15.
             val newest = nseRows.maxOfOrNull { it.barTime } ?: 0L
             if (Market.isOpen(now) && newest > Store.lastBar(ctx) && localDate(newest) == today) {
-                engine.processBar(st, nseData, now) { sym, side, spot, t -> contractFor(sym, side, spot, t, nseData) }
+                val bench = all["NIFTY"] ?: candleCache["NIFTY"]
+                engine.processBar(st, nseData, now, allow = { sym, side ->
+                    nseData[sym]?.let { Strategy.blockReason(cfg.strategy, it, if (sym == "NIFTY") null else bench, side) == null } ?: false
+                }) { sym, side, spot, t -> contractFor(sym, side, spot, t, nseData) }
                 signalAlerts(nseRows, newest)
                 Store.setLastBar(ctx, newest)
+            }
+            // Swing mode: once each trading morning, check yesterday's completed DAILY candle of the stocks in your lists.
+            if (swingDaily != null) {
+                val bench = swingDaily["NIFTY"]
+                // Buy / sell at this morning's live price (≈ the open), only prices fetched in this cycle.
+                engine.processDaily(st, swingDaily.filterKeys { it != "NIFTY" }, bench,
+                    { s -> quotes[s]?.ltp?.takeIf { !it.isNaN() } }, now)
+                Store.setLastSwingDay(ctx, today.toString())
             }
             // MCX: 9 AM - 11:30 PM, no new trades after 11 PM, square-off 11:15 PM. Only commodities in your lists.
             val mcxEngine = PaperEngine(cfg.copy(noNewAfterMin = 23 * 60, squareOffMin = 23 * 60 + 15), rules)
             val newestMcx = mcxRows.maxOfOrNull { it.barTime } ?: 0L
             if (Market.isCommodityOpen(now) && newestMcx > Store.lastMcxBar(ctx) && localDate(newestMcx) == today) {
-                mcxEngine.processBar(st, mcxData, now) { sym, side, spot, t -> contractFor(sym, side, spot, t, mcxData) }
+                mcxEngine.processBar(st, mcxData, now, allow = { sym, side ->
+                    mcxData[sym]?.let { Strategy.blockReason(cfg.strategy, it, null, side) == null } ?: false   // own trend only
+                }) { sym, side, spot, t -> contractFor(sym, side, spot, t, mcxData) }
                 signalAlerts(mcxRows, newestMcx)
                 Store.setLastMcxBar(ctx, newestMcx)
             }

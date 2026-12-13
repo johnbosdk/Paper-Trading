@@ -67,6 +67,21 @@ next update needs an uninstall again. Because the repository is public, consider
 - Lot sizes and expiry dates follow MCX's usual contract rules but are approximate: check them with your broker.
 - Add a commodity to list 1, 4 or 5 (+ Watchlist on its screen) to let the bot trade its signals automatically.
 
+## Strategy versions (Account > Settings)
+Automatic trades follow the strategy you pick (same letters as `india_stocks_analyzer.py --compare`):
+A current rules · B trend filter (stock and NIFTY above their 200-candle average) · C trend + beats NIFTY over ~5 sessions ·
+D trailing stop (no fixed target, stop trails 2.5× ATR) · E trend + strength + trailing. Default A. The stock screen shows
+whether the chosen strategy would allow an automatic trade right now. Manual Buy/Sell is never blocked.
+
+## Swing mode (Account > Settings)
+Turn on **Swing mode for shares** to trade shares the way the 5-year test did, on daily candles:
+- Each trading morning after 9:15, the app checks yesterday's completed daily candle of every stock in your lists 1, 4 and 5.
+- A daily BUY that passes your strategy (E recommended: trend + 3-month strength vs NIFTY) buys at the morning price.
+- A daily SELL exits. With D or E the stop trails 2.5× the daily ATR below the close and never moves down.
+- Stops are still checked live during the day. Swing positions are not squared off at 3:15 and show a SWING tag.
+- Delivery charges ≈ 0.25% per round trip. Long only. F&O and MCX stay intraday.
+- Your own share buys become swing positions too, with the stop set from the daily ATR.
+
 ## Trade plan and "Buy at" orders
 - Every stock screen shows a plan: **Buy at** (half an ATR below now), **Sell at** (target, 2× the risk) and
   **Stop-loss**, with % moves and profit per share or per lot. Lists 2 and 3 show Buy at → Sell at too.

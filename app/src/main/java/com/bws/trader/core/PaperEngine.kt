@@ -17,7 +17,11 @@ data class Position(
     val sl: Double, val tp: Double, val entryTime: Long, val barTime: Long, val source: String,
     val product: String = "EQ", val lotSize: Int = 1, val optType: String = "", val strike: Double = 0.0,
     val expiry: String = "", val sigma: Double = 0.0, val spotEntry: Double = 0.0,
+    val trailing: Boolean = false,      // stop follows the price (no fixed target)
+    val swing: Boolean = false,         // shares held overnight on daily signals (no 3:15 square-off)
 ) {
+    /** True once a trailing stop has moved past the entry (an exit there locks in profit). */
+    val stopInProfit: Boolean get() = trailing && (if (spotSide == "LONG") sl > spotEntry else sl < spotEntry)
     /** Direction on the underlying: a bought CE profits when the stock rises, a bought PE when it falls. */
     val spotSide: String get() = if (product == "OPT") (if (optType == "CE") "LONG" else "SHORT") else side
     val lots: Int get() = if (lotSize > 0) qty / lotSize else qty
@@ -60,6 +64,13 @@ data class EngineConfig(
     val optFlatCost: Double = 40.0,       // brokerage per options round trip (Rs)
     val optCostPct: Double = 0.1,         // other option charges % of premium turnover
     val optSlippagePct: Double = 0.5,     // per side, % of premium
+    // Strategy version A-E (see Strategy.kt)
+    val strategy: String = "A",
+    val trailMult: Double = 2.5,          // trailing stop distance in ATRs
+    // Swing mode: shares on daily candles, held for days (like the 5-year test)
+    val swing: Boolean = false,
+    val swingCostPct: Double = 0.25,      // delivery round-trip charges (STT both sides, exchange, GST, stamp, DP)
+    val swingRsBars: Int = 63,            // ~3 months of daily candles for the strength check
 )
 
 /**
@@ -154,6 +165,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
     fun open(
         st: EngineState, sym: String, spotSide: String, spot: Double, atr: Double, now: Long, barTime: Long,
         source: String, size: Int? = null, contract: Contract = Contract(), atLimit: Boolean = false,
+        swing: Boolean = false,
     ): Boolean {
         lastError = null
         val slipMul = if (atLimit) 0.0 else 1.0   // a limit order fills at its price, no slippage
@@ -161,7 +173,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         if (risk.isNaN() || risk <= 0) { lastError = "Not enough price history"; return false }
         if (sym in st.positions) { lastError = "Already holding $sym"; return false }
         val c = contract
-        val p: Position
+        var p: Position
         when (c.product) {
             "EQ" -> {
                 val qty = size ?: suggestedQty(spot, atr)
@@ -200,10 +212,17 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             }
             else -> { lastError = "Unknown product"; return false }
         }
+        // In swing mode every share position (signal, manual or limit fill) is held overnight on daily candles.
+        if ((swing || cfg.swing) && p.product == "EQ") p = p.copy(swing = true)
+        if (Strategy.usesTrailing(cfg.strategy)) {
+            // No fixed target: a far-away finite level (JSON can't store infinity) and a stop that trails each candle.
+            p = p.copy(trailing = true, tp = if (p.spotSide == "LONG") FAR else -FAR)
+        }
         st.positions[sym] = p
         st.orders.add(Order(now, sym, if (p.side == "LONG") "BUY" else "SELL", p.qty, p.entry, source, p.label, p.product))
         val lotTxt = if (p.product == "EQ") "x${p.qty}" else "${p.lots} lot (${p.qty})"
-        messages.add("${if (p.side == "LONG") "BUY" else "SELL"} ${p.label} $lotTxt @ ${fmt(p.entry)}  SL ${fmt(p.sl)}  TGT ${fmt(p.tp)}")
+        messages.add("${if (p.side == "LONG") "BUY" else "SELL"} ${p.label} $lotTxt @ ${fmt(p.entry)}  SL ${fmt(p.sl)}  " +
+            if (p.trailing) "trailing stop" else "TGT ${fmt(p.tp)}")
         return true
     }
 
@@ -263,7 +282,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             else -> {
                 val slip = spot * cfg.slippagePct / 100
                 exit = r2(if (p.side == "LONG") spot - slip else spot + slip)
-                costs = r2((p.entry + exit) * p.qty * cfg.costPct / 200)
+                costs = r2((p.entry + exit) * p.qty * (if (p.swing) cfg.swingCostPct else cfg.costPct) / 200)
             }
         }
         val gross = if (p.side == "LONG") (exit - p.entry) * p.qty else (p.entry - exit) * p.qty
@@ -280,6 +299,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
      */
     fun processBar(
         st: EngineState, data: Map<String, List<Candle>>, now: Long,
+        allow: (String, String) -> Boolean = { _, _ -> true },
         contractFor: (String, String, Double, Long) -> Contract? = { _, _, _, _ -> Contract() },
     ) {
         startDay(st, now)
@@ -288,6 +308,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         val lossHit = st.dayPnl <= -cfg.capital * cfg.dailyLossPct / 100
         for ((sym, candles) in data) {
             if (candles.size <= rules.long) continue
+            if (st.positions[sym]?.swing == true) continue   // swing positions are managed on daily candles
             val a = Indicators.analyze(candles, rules, true, zone)
             val bar = candles.last()
             if (localDate(bar.time, zone) != today) continue
@@ -301,11 +322,12 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             }
             st.positions[sym]?.let { p ->
                 if (bar.time > p.barTime) {
+                    val stopWhy = if (p.stopInProfit) "trailing stop" else "stop-loss"
                     if (p.spotSide == "LONG") {
-                        if (bar.low <= p.sl) close(st, sym, min(bar.open, p.sl), now, "stop-loss")
+                        if (bar.low <= p.sl) close(st, sym, min(bar.open, p.sl), now, stopWhy)
                         else if (bar.high >= p.tp) close(st, sym, max(bar.open, p.tp), now, "target")
                     } else {
-                        if (bar.high >= p.sl) close(st, sym, max(bar.open, p.sl), now, "stop-loss")
+                        if (bar.high >= p.sl) close(st, sym, max(bar.open, p.sl), now, stopWhy)
                         else if (bar.low <= p.tp) close(st, sym, min(bar.open, p.tp), now, "target")
                     }
                 }
@@ -314,6 +336,15 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             st.positions[sym]?.let { p ->
                 if ((p.spotSide == "LONG" && sellEv) || (p.spotSide == "SHORT" && buyEv)) close(st, sym, bar.close, now, "opposite signal")
             }
+            // Trailing stop: after this candle, move the stop toward the price (never away).
+            st.positions[sym]?.let { p ->
+                val atrNow = a.atr.last()
+                if (p.trailing && !atrNow.isNaN() && bar.time > p.barTime) {
+                    val ns = if (p.spotSide == "LONG") max(p.sl, bar.close - cfg.trailMult * atrNow)
+                    else min(p.sl, bar.close + cfg.trailMult * atrNow)
+                    if (ns != p.sl) st.positions[sym] = p.copy(sl = r2(ns))
+                }
+            }
             val canOpen = cfg.autoTrade && mod < cfg.noNewAfterMin && !lossHit &&
                 sym !in st.positions && st.positions.size < cfg.maxPositions
             if (!canOpen || !(buyEv || sellEv)) continue
@@ -321,6 +352,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             val c = contractFor(sym, side, bar.close, now) ?: continue
             // Shorting shares needs allowShorts; futures shorts too; a bearish option trade is a bought PE (allowed).
             if (side == "SHORT" && c.product != "OPT" && !cfg.allowShorts) continue
+            if (!allow(sym, side)) continue                 // strategy filter (trend / strength)
             open(st, sym, side, bar.close, a.atr.last(), now, bar.time, "signal", null, c)
         }
     }
@@ -335,9 +367,44 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             if (spot.isNaN() || spot <= 0) continue
             val long = p.spotSide == "LONG"
             when {
-                long && spot <= p.sl || !long && spot >= p.sl -> close(st, p.symbol, spot, now, "stop-loss (live)")
+                long && spot <= p.sl || !long && spot >= p.sl ->
+                    close(st, p.symbol, spot, now, if (p.stopInProfit) "trailing stop (live)" else "stop-loss (live)")
                 long && spot >= p.tp || !long && spot <= p.tp -> close(st, p.symbol, spot, now, "target (live)")
             }
+        }
+    }
+
+    /**
+     * Swing mode, run once each trading morning after the open with DAILY candles of completed days.
+     * A BUY on the last completed day buys the shares at today's price (≈ the open); a SELL exits;
+     * the trailing stop (if the strategy uses one) moves to 2.5× daily ATR below the last close.
+     * Stops are also checked live during the day by checkLive. Long only (shares can't be held short overnight).
+     */
+    fun processDaily(
+        st: EngineState, daily: Map<String, List<Candle>>, bench: List<Candle>?, price: (String) -> Double?, now: Long,
+    ) {
+        startDay(st, now)
+        val lossHit = st.dayPnl <= -cfg.capital * cfg.dailyLossPct / 100
+        for ((sym, c) in daily) {
+            if (c.size <= rules.long) continue
+            val a = Indicators.analyze(c, rules, false, zone)
+            val (buyEv, sellEv) = Indicators.lastEvents(a.state)
+            val atr = a.atr.last()
+            val last = c.last()
+            val px = price(sym) ?: continue
+            val p = st.positions[sym]
+            if (p != null) {
+                if (!p.swing) continue
+                if (sellEv) { close(st, sym, px, now, "sell signal (daily)"); continue }
+                if (p.trailing && !atr.isNaN()) {
+                    val ns = max(p.sl, last.close - cfg.trailMult * atr)
+                    if (ns != p.sl) st.positions[sym] = p.copy(sl = r2(ns))
+                }
+                continue
+            }
+            if (!buyEv || lossHit || !cfg.autoTrade || st.positions.size >= cfg.maxPositions) continue
+            if (Strategy.blockReason(cfg.strategy, c, if (sym == "NIFTY") null else bench, "LONG", rules, cfg.swingRsBars) != null) continue
+            open(st, sym, "LONG", px, atr, now, last.time, "swing signal", null, Contract(), swing = true)
         }
     }
 
@@ -345,12 +412,14 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
     fun squareOffAll(st: EngineState, lastPrice: (String) -> Double?, now: Long, only: Set<String>? = null) {
         for (sym in st.positions.keys.toList()) {
             if (only != null && sym !in only) continue
+            if (st.positions[sym]?.swing == true) continue         // swing positions are held overnight
             close(st, sym, lastPrice(sym) ?: st.positions.getValue(sym).spotEntry, now,
                 if (minuteOfDay(now, zone) >= 23 * 60) "11:15 PM square-off" else "3:15 square-off")
         }
     }
 
     companion object {
+        const val FAR = 1e12                         // "no target" level for trailing positions
         fun r2(x: Double) = Math.round(x * 100) / 100.0
         fun fmt(x: Double) = String.format(Locale.US, "%,.2f", x)
     }

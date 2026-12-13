@@ -60,6 +60,7 @@ import com.bws.trader.core.SignalRow
 import com.bws.trader.core.contractLabel
 import com.bws.trader.core.isIndexSymbol
 import com.bws.trader.data.Runner
+import com.bws.trader.data.Store
 import com.bws.trader.data.Prices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -90,6 +91,17 @@ fun StockScreen(
     }
     val isIndex = fno?.isIndex == true || isIndexSymbol(symbol)
     val commodity = Commodities.get(symbol)
+    // Swing mode: the daily-candle signal that the morning check uses (completed days only).
+    val swingOn = cfg.swing && commodity == null && !isIndex
+    val daily by produceState(initialValue = Store.dailyCache[symbol], symbol, swingOn) {
+        if (swingOn && value == null) value = withContext(Dispatchers.IO) {
+            runCatching {
+                val now = Instant.now().epochSecond
+                if (Store.dailyCache["NIFTY"] == null) Store.dailyCache["NIFTY"] = com.bws.trader.data.Yahoo.daily("NIFTY", now)
+                com.bws.trader.data.Yahoo.daily(symbol, now)
+            }.getOrNull()
+        }?.also { if (it.isNotEmpty()) Store.dailyCache[symbol] = it }
+    }
     var product by remember(symbol) {
         mutableStateOf(
             when {
@@ -211,6 +223,29 @@ fun StockScreen(
                     Detail("Target", money(sig.target))
                     Detail("Volume spike", if (sig.volSpike) "Yes" else "No")
                     Detail("As of candle", hhmm(sig.barTime))
+                    val c2 = candles
+                    if (cfg.strategy != "A" && c2 != null) {
+                        val side = if (sig.isShortPlan) "SHORT" else "LONG"
+                        val bench = if (commodity != null || symbol == "NIFTY") null else Runner.candleCache["NIFTY"]
+                        val why = remember(c2, cfg.strategy, side) { com.bws.trader.core.Strategy.blockReason(cfg.strategy, c2, bench, side) }
+                        Detail("Strategy ${cfg.strategy} check", if (why == null) "auto-trade allowed" else "blocked: $why")
+                    }
+                    val d2 = daily
+                    if (swingOn && d2 != null && d2.size > 200) {
+                        val swingInfo = remember(d2, cfg.strategy) {
+                            val a = com.bws.trader.core.Indicators.analyze(d2, com.bws.trader.core.Rules(), false)
+                            val act = com.bws.trader.core.Indicators.marks(a.state).action
+                            val why = com.bws.trader.core.Strategy.blockReason(cfg.strategy, d2, Store.dailyCache["NIFTY"], "LONG",
+                                com.bws.trader.core.Rules(), 63)
+                            val stop = d2.last().close - (if (com.bws.trader.core.Strategy.usesTrailing(cfg.strategy)) 2.5 else 1.5) * a.atr.last()
+                            Triple(act, why, stop)
+                        }
+                        Detail("Swing (daily) signal", swingInfo.first)
+                        Detail("Swing strategy ${cfg.strategy}", if (swingInfo.second == null) "a daily BUY would be taken" else "blocked: ${swingInfo.second}")
+                        Detail("Swing stop (from last daily close)", money(swingInfo.third))
+                    } else if (swingOn) {
+                        Muted("Swing mode: loading daily candles…", 11)
+                    }
                 } else {
                     Muted("No signal yet. Add to watchlist and refresh.", 12)
                 }
@@ -234,7 +269,8 @@ fun StockScreen(
                     Detail("Side / qty", "${position.side} ${position.qty}${if (position.product != "EQ") " (${position.lots} lot)" else ""}")
                     Detail("Average price", money(position.entry))
                     if (price != null && position.product == "OPT") Detail("Premium now (est.)", money(engine.markPrice(position, price, now)))
-                    Detail(if (position.product == "EQ") "Stop-loss / target" else "Stock SL / target", "${money(position.sl)} / ${money(position.tp)}")
+                    Detail(if (position.product == "EQ") "Stop-loss / target" else "Stock SL / target",
+                        if (position.trailing) "${money(position.sl)} / trailing (no fixed target)" else "${money(position.sl)} / ${money(position.tp)}")
                     TextButton(onClick = onExit) { Text("Exit position", color = Down) }
                 }
                 Spacer(Modifier.height(16.dp))

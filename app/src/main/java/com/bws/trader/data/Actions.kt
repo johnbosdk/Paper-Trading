@@ -32,6 +32,10 @@ object Actions {
         return c to null
     }
 
+    /** 14-day ATR from the daily candles loaded for swing mode, or null. */
+    fun dailyAtr(symbol: String): Double? = Store.dailyCache[symbol]?.takeIf { it.size > 30 }
+        ?.let { com.bws.trader.core.Indicators.analyze(it, com.bws.trader.core.Rules(), false).atr.last() }?.takeIf { !it.isNaN() && it > 0 }
+
     /** spotSide: LONG for a BUY tap, SHORT for a SELL tap. size = shares (EQ) or lots (FUT/OPT). */
     /** limit = "buy at" / "sell at" price on the share or underlying price (null = market order now). */
     fun order(ctx: Context, symbol: String, spotSide: String, size: Int, product: String, limit: Double? = null): String {
@@ -56,12 +60,16 @@ object Actions {
             if (row.atr.isNaN() || row.atr <= 0) return "Not enough price history for $symbol yet."
             val (c, why) = contractFor(ctx, symbol, spotSide, product, spot)
             if (c == null) return why ?: "Can't trade $symbol"
+            // Swing mode: shares are held for days, so the stop uses the DAILY ATR (≈ 5× the 15-minute one if not loaded yet).
+            val swingEq = engine.cfg.swing && c.product == "EQ"
+            if (swingEq && spotSide == "SHORT") return "Swing mode is long only: shares can't be held short overnight. Use futures or options, or turn swing mode off."
+            val atr = if (swingEq) dailyAtr(symbol) ?: row.atr * 5 else row.atr
             if (limit != null) {
-                val msg = engine.placeLimit(st, symbol, spotSide, limit, size, c, row.atr, now)
+                val msg = engine.placeLimit(st, symbol, spotSide, limit, size, c, atr, now)
                 Store.saveState(ctx, st)
                 return msg
             }
-            val ok = engine.open(st, symbol, spotSide, spot, row.atr, now, row.barTime, "manual", size, c)
+            val ok = engine.open(st, symbol, spotSide, spot, atr, now, row.barTime, "manual", size, c)
             if (!ok) return engine.lastError ?: "Order not placed"
             Store.saveState(ctx, st)
             return engine.messages.firstOrNull() ?: "Order placed"
@@ -96,7 +104,7 @@ object Actions {
         val row = rowFor(ctx, symbol) ?: return 1
         val spot = Store.ltp(ctx)[symbol] ?: row.close
         val engine = PaperEngine(Store.config(ctx))
-        if (product == "EQ") return engine.suggestedQty(spot, row.atr).coerceAtLeast(1)
+        if (product == "EQ") return engine.suggestedQty(spot, if (engine.cfg.swing) dailyAtr(symbol) ?: row.atr * 5 else row.atr).coerceAtLeast(1)
         val c = contractFor(ctx, symbol, spotSide, product, spot).first ?: return 1
         return engine.suggestedLots(c, spot, row.atr, Instant.now().epochSecond).coerceAtLeast(1)
     }

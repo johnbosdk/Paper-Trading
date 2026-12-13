@@ -416,13 +416,14 @@ fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Doub
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Chip(if (p.side == "LONG") "LONG" else "SHORT", if (p.side == "LONG") Accent else Down)
                         if (p.product != "EQ") Chip(if (p.product == "FUT") "FUT" else "OPT", Color(0xFF8E5BD8))
+                        if (p.swing) Chip("SWING", Color(0xFF1D9E75))
                         val q = if (p.side == "LONG") p.qty else -p.qty
                         Muted(if (p.product == "EQ") "Qty $q" else "${p.lots} lot · Qty $q", 12)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(p.label, fontSize = 15.sp)
                     Muted("Avg ${money(p.entry)} · LTP ${money(mark)}${if (p.product == "OPT") " (est.)" else ""}", 11)
-                    Muted("${if (p.product == "EQ") "" else "Stock "}SL ${money(p.sl)} · TGT ${money(p.tp)} · ${p.source}", 11)
+                    Muted("${if (p.product == "EQ") "" else "Stock "}SL ${money(p.sl)}${if (p.trailing) " (trailing)" else " · TGT ${money(p.tp)}"} · ${p.source}", 11)
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(signed(pnl), color = pnlColor(pnl), fontSize = 15.sp)
@@ -531,6 +532,8 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     var auto by remember(cfg) { mutableStateOf(cfg.autoTrade) }
     var shorts by remember(cfg) { mutableStateOf(cfg.allowShorts) }
     var mode by remember(cfg) { mutableStateOf(cfg.fnoMode) }
+    var strategy by remember(cfg) { mutableStateOf(cfg.strategy) }
+    var swing by remember(cfg) { mutableStateOf(cfg.swing) }
     var futMargin by remember(cfg) { mutableStateOf(cfg.futMarginPct.toString()) }
     var optBudget by remember(cfg) { mutableStateOf(cfg.optBudgetPct.toString()) }
     var scanOn by remember { mutableStateOf(Store.scanOn(ctx)) }
@@ -549,6 +552,31 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     Text("Trading", fontWeight = FontWeight.Medium)
     ToggleRow("Auto paper-trade on BUY / SELL signals", auto) { auto = it }
     ToggleRow("Allow short trades (shares and futures)", shorts) { shorts = it }
+    ToggleRow("Swing mode for shares (hold for days)", swing) { swing = it }
+    Muted("On: shares trade on DAILY candles like the 5-year test. Each morning after 9:15 the app checks yesterday's daily " +
+        "candle, buys on BUY and sells on SELL at the open, and holds overnight (no 3:15 square-off, ~0.25% delivery charges, " +
+        "long only). Stops are still watched live. F&O and MCX stay intraday. Best with strategy E.", 11)
+    Spacer(Modifier.height(8.dp))
+    Text("Strategy for automatic trades", fontWeight = FontWeight.Medium)
+    Muted("Same letters as the 5-year comparison (india_stocks_analyzer.py --compare). Pick the version that tested best. " +
+        "Your own Buy/Sell taps are never blocked.", 12)
+    com.bws.trader.core.Strategy.NAMES.forEach { (key, label) ->
+        Row(Modifier.fillMaxWidth().clickable { strategy = key }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.RadioButton(selected = strategy == key, onClick = { strategy = key })
+            Column {
+                Text(label, fontSize = 14.sp)
+                Muted(
+                    when (key) {
+                        "A" -> "Every BUY / SELL signal. Fixed stop-loss and 2× target."
+                        "B" -> "Only when the stock and NIFTY are above their 200-candle average (shorts: below)."
+                        "C" -> "B, and the stock beat NIFTY over the last ~5 sessions (shorts: did worse)."
+                        "D" -> "Every signal, but no fixed target: the stop trails 2.5× ATR behind the price."
+                        else -> "C entries with D's trailing stop."
+                    }, 11,
+                )
+            }
+        }
+    }
     Spacer(Modifier.height(8.dp))
     Text("F&O", fontWeight = FontWeight.Medium)
     Muted("How signals on F&O stocks are traded. Indices always use futures or options.", 12)
@@ -596,7 +624,7 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
             }
             if (error == null) {
                 Store.saveConfig(ctx, cfg.copy(capital = c!!, riskPct = r!!, maxPositions = m!!, autoTrade = auto,
-                    allowShorts = shorts, fnoMode = mode, futMarginPct = fm!!, optBudgetPct = ob!!))
+                    allowShorts = shorts, fnoMode = mode, futMarginPct = fm!!, optBudgetPct = ob!!, strategy = strategy, swing = swing))
                 Store.setNotify(ctx, nSig, nTrade)
                 if (universe != Store.scanUniverse(ctx)) Store.setLastScanKey(ctx, "")   // rescan with the new list
                 Store.setScan(ctx, scanOn, universe)

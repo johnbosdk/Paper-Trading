@@ -45,6 +45,11 @@ object Store {
     fun setCalibration(ctx: Context, base: String, v: Double) = p(ctx).edit().putString("cal_$base", v.toString()).apply()
     fun lastMcxBar(ctx: Context) = p(ctx).getLong("lastMcxBar", 0L)
     fun setLastMcxBar(ctx: Context, t: Long) = p(ctx).edit().putLong("lastMcxBar", t).apply()
+    /** Day (yyyy-mm-dd) the morning swing check last ran. */
+    fun lastSwingDay(ctx: Context) = p(ctx).getString("lastSwingDay", "") ?: ""
+    fun setLastSwingDay(ctx: Context, d: String) = p(ctx).edit().putString("lastSwingDay", d).apply()
+    /** Daily candles from the last swing check (for the stock screen). */
+    val dailyCache = java.util.concurrent.ConcurrentHashMap<String, List<com.bws.trader.core.Candle>>()
     fun lastNseFetch(ctx: Context) = p(ctx).getLong("lastNseFetch", 0L)
     fun setLastNseFetch(ctx: Context, t: Long) = p(ctx).edit().putLong("lastNseFetch", t).apply()
 
@@ -125,6 +130,8 @@ object Store {
             fnoMode = s.getString("fnoMode", d.fnoMode) ?: d.fnoMode,
             futMarginPct = s.getString("futMarginPct", null)?.toDoubleOrNull() ?: d.futMarginPct,
             optBudgetPct = s.getString("optBudgetPct", null)?.toDoubleOrNull() ?: d.optBudgetPct,
+            strategy = s.getString("strategy", d.strategy) ?: d.strategy,
+            swing = s.getBoolean("swing", d.swing),
         )
     }
 
@@ -138,6 +145,8 @@ object Store {
             .putString("fnoMode", c.fnoMode)
             .putString("futMarginPct", c.futMarginPct.toString())
             .putString("optBudgetPct", c.optBudgetPct.toString())
+            .putString("strategy", c.strategy)
+            .putBoolean("swing", c.swing)
             .apply()
     }
 
@@ -203,6 +212,7 @@ object Store {
                 x.getDouble("sl"), x.getDouble("tp"), x.getLong("entryTime"), x.getLong("barTime"), x.optString("source", "signal"),
                 x.optString("product", "EQ"), x.optInt("lotSize", 1), x.optString("optType", ""), x.optDouble("strike", 0.0),
                 x.optString("expiry", ""), x.optDouble("sigma", 0.0), x.optDouble("spotEntry", entry),
+                x.optBoolean("trailing", false), x.optBoolean("swing", false),
             )
         }
         val ts = o.optJSONArray("trades") ?: JSONArray()
@@ -239,7 +249,7 @@ object Store {
             ps.put(JSONObject().put("symbol", x.symbol).put("side", x.side).put("qty", x.qty).put("entry", x.entry)
                 .put("sl", x.sl).put("tp", x.tp).put("entryTime", x.entryTime).put("barTime", x.barTime).put("source", x.source)
                 .put("product", x.product).put("lotSize", x.lotSize).put("optType", x.optType).put("strike", x.strike)
-                .put("expiry", x.expiry).put("sigma", x.sigma).put("spotEntry", x.spotEntry))
+                .put("expiry", x.expiry).put("sigma", x.sigma).put("spotEntry", x.spotEntry).put("trailing", x.trailing).put("swing", x.swing))
         }
         val ts = JSONArray()
         st.trades.takeLast(2000).forEach { x ->
