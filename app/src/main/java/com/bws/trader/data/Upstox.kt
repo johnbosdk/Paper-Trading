@@ -3,7 +3,12 @@ package com.bws.trader.data
 import android.content.Context
 import android.util.JsonReader
 import android.util.JsonToken
+import com.bws.trader.core.Candle
+import com.bws.trader.core.Timeframe
 import com.bws.trader.core.isIndexSymbol
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStreamReader
@@ -35,6 +40,8 @@ object Upstox {
     private const val RETRY_MAP_MS = 600_000L     // after a failed share-list download, wait 10 minutes
     private const val IST_OFFSET_MS = 19_800_000L
     private const val DAY_MS = 86_400_000L
+    private const val CANDLE_URL = "https://api.upstox.com/v3/historical-candle"
+    private const val INTRADAY_URL = "https://api.upstox.com/v3/historical-candle/intraday"
 
     /** App index names that Upstox spells differently. */
     private val INDEX_ALIAS = mapOf("NIFTY" to "NIFTY50", "BANKNIFTY" to "NIFTYBANK", "FINNIFTY" to "NIFTYFINSERVICE")
@@ -261,6 +268,70 @@ object Upstox {
         } else {
             map["EQ:$symbol"]
         }
+
+    /**
+     * Chart candles for an NSE share or index, oldest first, closed bars only. Null when Upstox can't answer, so the
+     * caller uses Yahoo. The 3, 10 and 45 minute charts are built from a base interval, as Yahoo's path does.
+     */
+    fun candles(ctx: Context, symbol: String, minutes: Int, nowSec: Long): List<Candle>? {
+        if (!connected(ctx)) return null
+        val key = instrumentKey(instrumentMap(ctx), symbol) ?: return null
+        val base = when (minutes) {
+            3 -> 1
+            10 -> 5
+            45 -> 15
+            else -> minutes
+        }
+        val list = runCatching { fetchCandles(ctx, key, base, nowSec) }.getOrNull() ?: return null
+        return if (base == minutes) list else Timeframe.aggregate(list, minutes, nowSec)
+    }
+
+    /** Earlier days in one request, then today's bars from the intraday endpoint, so today's chart is complete. */
+    private fun fetchCandles(ctx: Context, key: String, base: Int, nowSec: Long): List<Candle>? {
+        val today = Instant.ofEpochSecond(nowSec).atZone(ZoneId.of("Asia/Kolkata")).toLocalDate()
+        val k = enc(key).replace("+", "%20")
+        val days = when {            // Upstox caps one request at a month for 1–15 minute bars, and at a quarter above that
+            base <= 1 -> 5L
+            base <= 5 -> 15L
+            else -> 30L
+        }
+        val history = "$CANDLE_URL/$k/minutes/$base/${today.minusDays(1)}/${today.minusDays(days)}"
+        val intraday = "$INTRADAY_URL/$k/minutes/$base"
+        val out = HashMap<Long, Candle>()
+        var failed = false
+        for (url in listOf(history, intraday)) {
+            if (!allowRequest()) { failed = true; break }
+            val (code, text) = send(open(url, token = tokenFor(ctx)))
+            if (code != 200) {
+                lastError = "Upstox answered HTTP $code: ${errorText(text)}"
+                failed = true
+                continue
+            }
+            val rows = JSONObject(text).optJSONObject("data")?.optJSONArray("candles") ?: continue
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONArray(i) ?: continue
+                val t = epochSeconds(row.get(0)) ?: continue
+                val o = row.optDouble(1)
+                val h = row.optDouble(2)
+                val l = row.optDouble(3)
+                val c = row.optDouble(4)
+                if (o.isNaN() || h.isNaN() || l.isNaN() || c.isNaN() || c <= 0) continue
+                if (t + base * 60L > nowSec) continue   // still forming: closed bars only, as Yahoo's
+                val v = row.optDouble(5, 0.0)
+                out[t] = Candle(t, o, h, l, c, if (v.isNaN()) 0.0 else v)
+            }
+        }
+        if (out.isEmpty()) return null           // nothing usable: the caller falls back to Yahoo
+        if (!failed) lastError = ""
+        return out.values.sortedBy { it.time }
+    }
+
+    /** Upstox gives candle times as ISO text with an offset, or as a number (seconds or milliseconds). */
+    private fun epochSeconds(raw: Any?): Long? = when (raw) {
+        is Number -> raw.toLong().let { if (it > 100_000_000_000L) it / 1000 else it }
+        is String -> runCatching { OffsetDateTime.parse(raw).toEpochSecond() }.getOrNull()
+        else -> null
+    }
 
     private fun norm(s: String): String = s.uppercase().filter { it.isLetterOrDigit() }
 

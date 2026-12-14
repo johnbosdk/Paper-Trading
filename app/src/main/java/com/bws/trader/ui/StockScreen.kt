@@ -186,12 +186,14 @@ fun StockScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                // Chart candles (Upstox when linked, else Yahoo). The signals above keep their own 15-minute feed.
                 val tfCandles by produceState<List<Candle>?>(initialValue = null, symbol, tf, calTick) {
-                    value = if (tf == 15) null else withContext(Dispatchers.IO) {
+                    value = withContext(Dispatchers.IO) {
                         runCatching { Prices.candles(appCtx, symbol, Instant.now().epochSecond, tf) }.getOrNull() ?: emptyList()
                     }
                 }
-                val c = if (tf == 15) candles else tfCandles
+                // While the chart loads, the 15-minute view shows the candles the screen already has.
+                val c = if (tf == 15) (tfCandles?.takeIf { it.isNotEmpty() } ?: candles) else tfCandles
                 if (chartView == "TV") {
                     // Commodities open on the global chart (works without a TradingView account); MCX needs a sign-in.
                     var tvGlobal by remember(symbol) { mutableStateOf(true) }

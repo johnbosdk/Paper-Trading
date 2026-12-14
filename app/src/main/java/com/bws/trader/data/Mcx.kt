@@ -65,7 +65,8 @@ object Prices {
 
     /** Chart candles of any timeframe; commodities converted to rupees like [quote]. */
     fun candles(ctx: Context, symbol: String, nowSec: Long, minutes: Int): List<com.bws.trader.core.Candle> {
-        val c = Commodities.get(symbol) ?: return Yahoo.candles(symbol, nowSec, minutes)
+        // Shares and indices: Upstox when linked, else Yahoo. Commodities stay on Yahoo's world futures.
+        val c = Commodities.get(symbol) ?: return Upstox.candles(ctx, symbol, minutes, nowSec) ?: Yahoo.candles(symbol, nowSec, minutes)
         val rate = usdInr(ctx, nowSec)
         if (rate.isNaN()) throw IllegalStateException("No USD/INR rate yet")
         return Commodities.toInr(Yahoo.candles(symbol, nowSec, minutes), Commodities.inrFactor(c, rate, Store.calibration(ctx, c.base)))
