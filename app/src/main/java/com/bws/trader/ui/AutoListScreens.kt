@@ -182,9 +182,8 @@ fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>,
     var tab by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("G") }
     Column {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                Segmented(listOf("G" to "Gainers", "L" to "Losers", "A" to "Most active", "O" to "Options"), tab) { tab = it }
-            }
+            // Plain row of 4 equal tabs (a scrolling row here made the tabs invisible and left a big gap).
+            Segmented(listOf("G" to "Gainers", "L" to "Losers", "A" to "Active", "O" to "Options"), tab) { tab = it }
             Spacer(Modifier.height(6.dp))
             Muted(
                 (if (m == null) "Not scanned yet. " else "Updated ${hhmm(m.time)} from the 15-min scan (Nifty list + all F&O). ") +
