@@ -79,8 +79,20 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
-    val scheme = if (isSystemInDarkTheme()) darkColorScheme(primary = Accent)
-    else lightColorScheme(primary = Accent, background = Color.White, surface = Color.White)
+    // "Midnight" (design A) in dark mode, a matching clean white in light mode; follows the phone's setting.
+    val dark = isSystemInDarkTheme()
+    Palette.dark = dark
+    val scheme = if (dark) darkColorScheme(
+        primary = Accent, background = Color(0xFF0E1014), surface = Color(0xFF0E1014),
+        surfaceVariant = Color(0xFF171A21), surfaceContainer = Color(0xFF12151A),
+        onBackground = Color(0xFFE8EAED), onSurface = Color(0xFFE8EAED), onSurfaceVariant = Color(0xFF9AA0A6),
+        outlineVariant = Color(0xFF2A2F38), secondaryContainer = Color(0xFF22324F),
+    ) else lightColorScheme(
+        primary = Accent, background = Color.White, surface = Color.White,
+        surfaceVariant = Color(0xFFF1F3F6), surfaceContainer = Color(0xFFF5F6F8),
+        onBackground = Color(0xFF15171C), onSurface = Color(0xFF15171C), onSurfaceVariant = Color(0xFF5B616E),
+        outlineVariant = Color(0xFFE3E6EB), secondaryContainer = Color(0xFFE7EEFC),
+    )
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
@@ -181,7 +193,8 @@ fun TraderApp() {
                         else -> Store.manualList(ctx, listIdx)
                     }
                 }
-                val syms = (listOfNotNull(openStock) + Store.stateView(ctx).positions.keys + onScreen)
+                val syms = (listOfNotNull(openStock) + Store.stateView(ctx).positions.keys + onScreen +
+                    (if (openStock == null && tab == 0) listOf("NIFTY", "BANKNIFTY") else emptyList()))
                     .distinct().take(60)
                     .filter { if (com.bws.trader.core.Commodities.isCommodity(it)) Market.isCommodityOpen(t) else Market.isOpen(t) }
                 if (syms.isNotEmpty()) {
@@ -302,6 +315,7 @@ fun TraderApp() {
                             },
                         ) { _, d -> dx += d }
                     }) {
+                        IndexCards(ltp, signals)
                         ListSelector(listIdx) { listIdx = it }
                         when (listIdx) {
                             6 -> CommodityScreen(signals, ltp, onOpen = { s -> openProduct = null; openStock = s })

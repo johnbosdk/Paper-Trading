@@ -76,9 +76,17 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 // ───────── Look and formatting ─────────
-val Up = Color(0xFF1E9E5A)
-val Down = Color(0xFFDB4437)
-val Accent = Color(0xFF3A6FD8)
+// "Midnight" look (design A). Follows the phone's dark / light setting: AppTheme sets Palette.dark.
+object Palette { @Volatile var dark = true }
+val Up: Color get() = if (Palette.dark) Color(0xFF4ADE80) else Color(0xFF15803D)
+val Down: Color get() = if (Palette.dark) Color(0xFFF87171) else Color(0xFFDC2626)
+val Accent: Color get() = if (Palette.dark) Color(0xFF8AB4FF) else Color(0xFF2457C5)
+val CardBg: Color get() = if (Palette.dark) Color(0xFF171A21) else Color(0xFFF1F3F6)
+val Hairline: Color get() = if (Palette.dark) Color(0xFF22262E) else Color(0xFFE3E6EB)
+val Ink: Color get() = if (Palette.dark) Color(0xFFE8EAED) else Color(0xFF15171C)
+// Solid buttons keep the same strong colours in both modes so white text stays readable.
+val AccentFill = Color(0xFF2563EB)
+val DownFill = Color(0xFFDC2626)
 private val inFmt = NumberFormat.getNumberInstance(Locale.forLanguageTag("en-IN")).apply {
     minimumFractionDigits = 2; maximumFractionDigits = 2
 }
@@ -118,19 +126,39 @@ fun SignalChip(signal: Int?) = when (signal) {
 /** A row of choices (like Shares / Futures / Options). */
 @Composable
 fun Segmented(options: List<Pair<String, String>>, selected: String, enabled: (String) -> Boolean = { true }, onSelect: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Pills: the chosen one filled in the text colour, the others on a soft card colour.
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { (key, label) ->
             val on = key == selected
             val ok = enabled(key)
             Box(
                 Modifier.weight(1f)
-                    .border(1.dp, if (on) Accent else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
-                    .background(if (on) Accent.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(6.dp))
+                    .background(if (on) Ink else CardBg, RoundedCornerShape(16.dp))
                     .clickable(enabled = ok) { onSelect(key) }
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, fontSize = 13.sp, color = when { !ok -> Color.Gray.copy(alpha = 0.5f); on -> Accent; else -> Color.Unspecified })
+                Text(label, fontSize = 12.sp, maxLines = 1, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = when { !ok -> Color.Gray.copy(alpha = 0.5f); on -> MaterialTheme.colorScheme.background; else -> MaterialTheme.colorScheme.onSurfaceVariant })
+            }
+        }
+    }
+}
+
+/** NIFTY 50 and BANK NIFTY cards at the top of the watchlist (design A). */
+@Composable
+fun IndexCards(ltp: Map<String, Double>, signals: List<SignalRow>) {
+    val bySym = signals.associateBy { it.symbol }
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("NIFTY" to "NIFTY 50", "BANKNIFTY" to "BANK NIFTY").forEach { (sym, name) ->
+            val r = bySym[sym]
+            val px = ltp[sym] ?: r?.close
+            val chg = if (px != null && r != null && r.prevClose > 0) px - r.prevClose else 0.0
+            val pct = if (px != null && r != null && r.prevClose > 0) (px / r.prevClose - 1) * 100 else 0.0
+            Column(Modifier.weight(1f).background(CardBg, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 7.dp)) {
+                Muted(name, 11)
+                Text(money(px), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("${signed(chg)} (${signed(pct)}%)", fontSize = 11.sp, color = pnlColor(chg))
             }
         }
     }
@@ -169,7 +197,7 @@ fun AutoTradeBar() {
         cfg = n
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Auto", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (cfg.autoTrade) Up else Color.Gray)
+        Text(if (cfg.autoTrade) "Auto ON" else "Auto OFF", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (cfg.autoTrade) Up else Color.Gray)
         Switch(checked = cfg.autoTrade, onCheckedChange = { on -> save { it.copy(autoTrade = on) } },
             modifier = Modifier.scale(0.75f))
         listOf(
@@ -181,10 +209,10 @@ fun AutoTradeBar() {
         ).forEach { (label, on, set) ->
             val active = cfg.autoTrade && on
             Text(
-                (if (on) "✓ " else "") + label,
+                label,
                 color = if (active) Up else Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(end = 6.dp)
-                    .background((if (active) Up else Color.Gray).copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                    .border(1.dp, if (active) Up.copy(alpha = 0.45f) else Hairline, RoundedCornerShape(12.dp))
                     .clickable { set(!on) }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
@@ -727,7 +755,7 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
             }
         },
         modifier = Modifier.fillMaxWidth(),
-        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+        colors = ButtonDefaults.buttonColors(containerColor = AccentFill),
     ) { Text("Save settings") }
     Spacer(Modifier.height(8.dp))
     OutlinedButton(onClick = { Store.setWatchlist(ctx, Store.DEFAULT_WATCHLIST); onSaved() }, modifier = Modifier.fillMaxWidth()) {

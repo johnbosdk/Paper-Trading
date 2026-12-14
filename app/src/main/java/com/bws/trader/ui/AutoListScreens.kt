@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -41,36 +42,35 @@ import com.bws.trader.data.Store
 
 /** Kite-style numbered list tabs: 1, 4, 5 are yours; 2 and 3 fill themselves. */
 val LIST_NAMES = linkedMapOf(
-    1 to "1 · My list",
-    2 to "2 · Buy now: Stocks",
-    3 to "3 · Buy now: Options",
-    4 to "4 · List 4",
-    5 to "5 · List 5",
-    6 to "6 · Commodities ⚡",
-    7 to "7 · Top movers",
+    1 to "My list",
+    2 to "Buy now",
+    3 to "Options",
+    4 to "List 4",
+    5 to "List 5",
+    6 to "MCX",
+    7 to "Top movers",
 )
 
+/** Underlined tabs for the 7 lists (design A). Swipe the list below to move between them. */
 @Composable
 fun ListSelector(selected: Int, onSelect: (Int) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, top = 6.dp),
     ) {
         LIST_NAMES.forEach { (idx, name) ->
             val on = idx == selected
-            val auto = idx == 2 || idx == 3 || idx == 7
-            Box(
-                Modifier
-                    .border(1.dp, if (on) Accent else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
-                    .background(if (on) Accent.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(16.dp))
-                    .clickable { onSelect(idx) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            Column(
+                Modifier.clickable { onSelect(idx) }.padding(horizontal = 8.dp).width(androidx.compose.foundation.layout.IntrinsicSize.Max),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(name + if (auto) " ⚡" else "", fontSize = 13.sp, color = if (on) Accent else Color.Unspecified)
+                Text(name, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp))
+                Box(Modifier.fillMaxWidth().height(2.dp).background(if (on) Accent else Color.Transparent, RoundedCornerShape(1.dp)))
             }
         }
     }
-    HorizontalDivider()
+    HorizontalDivider(color = Hairline)
 }
 
 /** Automatic BUY lists. options = list 3 (F&O names with a suggested CE to buy). */

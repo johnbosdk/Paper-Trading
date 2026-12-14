@@ -136,11 +136,11 @@ fun StockScreen(
             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = { orderSide = "LONG" }, modifier = Modifier.weight(1f).height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentFill),
                 ) { Text(if (held == "SHORT") "EXIT ${position?.label?.substringAfter(' ') ?: ""}".trim() else buyLabel, maxLines = 1) }
                 Button(
                     onClick = { orderSide = "SHORT" }, modifier = Modifier.weight(1f).height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Down),
+                    colors = ButtonDefaults.buttonColors(containerColor = DownFill),
                 ) { Text(if (held == "LONG") "EXIT ${position?.label?.substringAfter(' ') ?: ""}".trim() else sellLabel, maxLines = 1) }
             }
         },

@@ -114,7 +114,7 @@ object Runner {
         val held = synchronized(Store.lock) { Store.state(ctx).let { it.positions.keys + it.pending.map { o -> o.symbol } }.toList() }
         val prevRows = Store.signals(ctx).associateBy { it.symbol }
         // NIFTY is always fetched: the trend / strength strategies compare every stock with it.
-        val nseWanted = (Store.allManual(ctx) + held + "NIFTY").filter { !Commodities.isCommodity(it) }.distinct()
+        val nseWanted = (Store.allManual(ctx) + held + "NIFTY" + "BANKNIFTY").filter { !Commodities.isCommodity(it) }.distinct()
         // After the NSE close, NSE prices don't change: refresh them at most every 30 minutes (or for new symbols).
         val nseDue = Market.isOpen(now) || now - Store.lastNseFetch(ctx) > 1800 || nseWanted.any { it !in prevRows }
         val symbols = ((if (nseDue) nseWanted else emptyList()) + Commodities.ALL.map { it.symbol }).distinct()
