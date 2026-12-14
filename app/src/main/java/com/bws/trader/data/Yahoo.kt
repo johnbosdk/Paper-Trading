@@ -44,8 +44,28 @@ object Yahoo {
     }
 
     /** 20 days of 15-min candles (~13 sessions, 300+ candles): enough for the 200-EMA and light on data. */
-    fun quote(symbol: String, nowSec: Long, range: String = "20d"): Quote =
-        firstWorking(symbol) { t -> quoteFor(t, symbol, nowSec, range) }
+    fun quote(symbol: String, nowSec: Long, range: String = "20d"): Quote {
+        // Fast path for updates every 30-60 s: once the 20 days are loaded, fetch only today's candles
+        // (a few KB instead of ~40 KB) and join them onto the saved history.
+        val h = hist[symbol]
+        if (range == "20d" && h != null && h.size > 200 && nowSec - h.last().time < 6 * 3600) {
+            val q = runCatching { firstWorking(symbol) { t -> quoteFor(t, symbol, nowSec, "1d") } }.getOrNull()
+            if (q != null) {
+                if (q.candles.isEmpty()) return Quote(symbol, q.ltp, h, q.high52)
+                val first = q.candles.first().time
+                val merged = h.filter { it.time < first } + q.candles
+                val kept = if (merged.size > 1400) merged.takeLast(1300) else merged
+                hist[symbol] = kept
+                return Quote(symbol, q.ltp, kept, q.high52)
+            }
+        }
+        val q = firstWorking(symbol) { t -> quoteFor(t, symbol, nowSec, range) }
+        if (range == "20d" && q.candles.size > 200) hist[symbol] = q.candles
+        return q
+    }
+
+    /** Saved 15-minute history per symbol (raw Yahoo prices), for the fast path above. */
+    private val hist = java.util.concurrent.ConcurrentHashMap<String, List<Candle>>()
 
     /** Finished candles of any chart timeframe (1, 2, 3, 5, 10, 15, 30 or 45 minutes) for the chart. */
     fun candles(symbol: String, nowSec: Long, minutes: Int): List<Candle> {

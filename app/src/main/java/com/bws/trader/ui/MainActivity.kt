@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Notifier.ensureChannel(this)
         TradeWorker.schedule(this)
+        com.bws.trader.data.LiveService.sync(this)   // updates every 30 / 60 s in the background if chosen
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) askPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -109,7 +110,10 @@ fun TraderApp() {
         if (!busy) {
             busy = true
             scope.launch {
-                withContext(Dispatchers.IO) { runCatching { Runner.runCycle(ctx) } }
+                withContext(Dispatchers.IO) {
+                    if (Store.config(ctx).tradeMarket) runCatching { AutoLists.scanIfDue(ctx) }   // fresh candles for the whole market
+                    runCatching { Runner.runCycle(ctx) }
+                }
                 busy = false
                 tick++
                 scan(false)
@@ -142,7 +146,10 @@ fun TraderApp() {
     LaunchedEffect(Unit) {
         refresh()
         while (true) {
-            delay(60_000)
+            // With live updates on, the background service does the work; the screen just re-reads the results.
+            val sec = Store.liveSec(ctx)
+            delay(if (sec > 0) sec * 1000L else 60_000L)
+            if (sec > 0) { tick++; continue }
             val t = Instant.now().epochSecond
             // NSE hours: every minute. MCX evening: every minute too (NSE prices are only re-fetched every 30 min then).
             if (Market.isOpen(t) || Market.isCommodityOpen(t)) refresh() else tick++

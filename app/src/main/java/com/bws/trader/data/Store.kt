@@ -76,6 +76,9 @@ object Store {
 
     // ── Automatic BUY lists (scanner) ──
     fun scanOn(ctx: Context) = p(ctx).getBoolean("scanOn", true)
+    /** How often prices update: 30 or 60 seconds (also in the background, via LiveService), or 0 = every 15 minutes. */
+    fun liveSec(ctx: Context) = p(ctx).getInt("liveSec", 60)
+    fun setLiveSec(ctx: Context, s: Int) = p(ctx).edit().putInt("liveSec", s).apply()
     fun scanUniverse(ctx: Context) = p(ctx).getString("scanUniverse", "NIFTY200") ?: "NIFTY200"
     fun setScan(ctx: Context, on: Boolean, universe: String) =
         p(ctx).edit().putBoolean("scanOn", on).putString("scanUniverse", universe).apply()
@@ -130,6 +133,7 @@ object Store {
             autoStocks = s.getBoolean("autoStocks", d.autoStocks),
             autoFno = s.getBoolean("autoFno", d.autoFno),
             autoMcx = s.getBoolean("autoMcx", d.autoMcx),
+            tradeMarket = s.getBoolean("tradeMarket", d.tradeMarket),
             fnoMode = s.getString("fnoMode", d.fnoMode) ?: d.fnoMode,
             futMarginPct = s.getString("futMarginPct", null)?.toDoubleOrNull() ?: d.futMarginPct,
             optBudgetPct = s.getString("optBudgetPct", null)?.toDoubleOrNull() ?: d.optBudgetPct,
@@ -148,6 +152,7 @@ object Store {
             .putBoolean("autoStocks", c.autoStocks)
             .putBoolean("autoFno", c.autoFno)
             .putBoolean("autoMcx", c.autoMcx)
+            .putBoolean("tradeMarket", c.tradeMarket)
             .putString("fnoMode", c.fnoMode)
             .putString("futMarginPct", c.futMarginPct.toString())
             .putString("optBudgetPct", c.optBudgetPct.toString())

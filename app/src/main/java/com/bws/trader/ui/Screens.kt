@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -166,11 +167,13 @@ fun AutoTradeBar() {
         Text("Auto trading", fontSize = 13.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.width(6.dp))
         Switch(checked = cfg.autoTrade, onCheckedChange = { on -> save { it.copy(autoTrade = on) } })
-        Spacer(Modifier.width(8.dp))
+    }
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         listOf(
             Triple("Stocks", cfg.autoStocks) { on: Boolean -> save { it.copy(autoStocks = on) } },
             Triple("F&O", cfg.autoFno) { on: Boolean -> save { it.copy(autoFno = on) } },
             Triple("MCX", cfg.autoMcx) { on: Boolean -> save { it.copy(autoMcx = on) } },
+            Triple("Whole market", cfg.tradeMarket) { on: Boolean -> save { it.copy(tradeMarket = on) } },
         ).forEach { (label, on, set) ->
             val active = cfg.autoTrade && on
             Text(
@@ -185,7 +188,8 @@ fun AutoTradeBar() {
     }
     Muted(if (!cfg.autoTrade) "Auto trading OFF: no new automatic trades. Open trades keep their stop, target and square-off."
         else "Auto trading ON for: " + listOfNotNull("Stocks".takeIf { cfg.autoStocks }, "F&O".takeIf { cfg.autoFno },
-            "MCX".takeIf { cfg.autoMcx }).ifEmpty { listOf("nothing (tap Stocks, F&O or MCX)") }.joinToString(", "), 11)
+            "MCX".takeIf { cfg.autoMcx }).ifEmpty { listOf("nothing (tap Stocks, F&O or MCX)") }.joinToString(", ") +
+            if (cfg.tradeMarket) " · whole market (scanner list + all F&O + all MCX)" else " · your lists 1, 4, 5 only", 11)
     Spacer(Modifier.height(6.dp))
 }
 
@@ -576,6 +580,7 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     var scanOn by remember { mutableStateOf(Store.scanOn(ctx)) }
     var universe by remember { mutableStateOf(Store.scanUniverse(ctx)) }
     var nSig by remember { mutableStateOf(Store.notifySignals(ctx)) }
+    var liveSec by remember { mutableStateOf(Store.liveSec(ctx)) }
     var nTrade by remember { mutableStateOf(Store.notifyTrades(ctx)) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -636,7 +641,8 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     Spacer(Modifier.height(8.dp))
     Text("Automatic lists 2 and 3", fontWeight = FontWeight.Medium)
     ToggleRow("Scan for BUY signals every 15 minutes", scanOn) { scanOn = it }
-    Muted("List 2 scans this index; list 3 scans all F&O stocks + NIFTY and BANKNIFTY.", 12)
+    Muted("List 2 scans this index; list 3 scans all F&O stocks + NIFTY and BANKNIFTY. With \"Whole market\" on (top of the " +
+        "screen), the app auto-trades every stock this scan covers, plus all MCX commodities. Nifty 500 = the widest choice.", 12)
     Spacer(Modifier.height(6.dp))
     Segmented(listOf("NIFTY100" to "Nifty 100", "NIFTY200" to "Nifty 200", "NIFTY500" to "Nifty 500"), universe) { universe = it }
     Muted(
@@ -645,6 +651,15 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
             "NIFTY100" -> "About 220 stocks per scan, roughly 4 MB each time."
             else -> "About 250 stocks per scan, roughly 5 MB each time."
         }, 12,
+    )
+    Spacer(Modifier.height(8.dp))
+    Text("Price updates", fontWeight = FontWeight.Medium)
+    Segmented(listOf("30" to "Every 30 sec", "60" to "Every 1 min", "0" to "Every 15 min"), liveSec.toString()) { liveSec = it.toInt() }
+    Muted(
+        if (liveSec > 0) "Prices, stops, targets and limit orders are checked every ${if (liveSec == 30) "30 seconds" else "minute"}, " +
+            "even with the app closed (a small \"BWS Trader live\" notification stays while it runs, 9 AM to 11:45 PM on " +
+            "trading days). New signals still come on each finished 15-minute candle. Uses more battery and data."
+        else "Updates about every 15 minutes in the background (Android decides the exact time). Lightest on battery.", 12,
     )
     Spacer(Modifier.height(8.dp))
     Text("Notifications", fontWeight = FontWeight.Medium)
@@ -668,6 +683,8 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
                 Store.saveConfig(ctx, Store.config(ctx).copy(capital = c!!, riskPct = r!!, maxPositions = m!!,
                     allowShorts = shorts, fnoMode = mode, futMarginPct = fm!!, optBudgetPct = ob!!, strategy = strategy, swing = swing))
                 Store.setNotify(ctx, nSig, nTrade)
+                Store.setLiveSec(ctx, liveSec)
+                com.bws.trader.data.LiveService.sync(ctx)
                 if (universe != Store.scanUniverse(ctx)) Store.setLastScanKey(ctx, "")   // rescan with the new list
                 Store.setScan(ctx, scanOn, universe)
                 onSaved()

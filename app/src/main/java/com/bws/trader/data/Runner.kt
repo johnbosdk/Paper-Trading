@@ -97,9 +97,15 @@ object Runner {
         val fresh = all.map { (s, c) -> Indicators.snapshot(s, c, rules) }
         val rows = (prevRows + fresh.associateBy { it.symbol }).values.toList()   // keep rows not refreshed this time
         val inLists = Store.allManual(ctx).toSet() + held
-        // Only stocks in your lists (or held) are traded; NIFTY is fetched as the benchmark either way.
-        val nseData = all.filterKeys { !Commodities.isCommodity(it) && it in inLists }
-        val mcxData = all.filterKeys { Commodities.isCommodity(it) && it in inLists }
+        // Normally only stocks in your lists (or held) are traded; NIFTY is fetched as the benchmark either way.
+        // Whole-market mode adds every stock the scanner downloaded for this same 15-minute candle
+        // (Nifty 100/200/500 + all F&O stocks and indices) and all MCX commodities.
+        val tradeMarket = Store.config(ctx).tradeMarket
+        val newestBar = all.values.maxOfOrNull { it.last().time } ?: 0L
+        val marketData: Map<String, List<Candle>> = if (!tradeMarket || newestBar == 0L) emptyMap()
+            else candleCache.filter { (s, c) -> !Commodities.isCommodity(s) && s !in all && c.size > rules.long && c.last().time == newestBar }
+        val nseData = all.filterKeys { !Commodities.isCommodity(it) && it in inLists } + marketData
+        val mcxData = all.filterKeys { Commodities.isCommodity(it) && (tradeMarket || it in inLists) }
         val nseRows = fresh.filter { !Commodities.isCommodity(it.symbol) && it.symbol in inLists }
         val mcxRows = fresh.filter { Commodities.isCommodity(it.symbol) && it.symbol in mcxData }
         val ltp = Store.ltp(ctx) + quotes.mapValues { it.value.ltp }.filterValues { !it.isNaN() }
@@ -111,7 +117,10 @@ object Runner {
         val swingDaily: Map<String, List<Candle>>? = run {
             val swingOn = Store.config(ctx).swing
             if (!(swingOn || swingHeld.isNotEmpty()) || !Market.isOpen(now) || Store.lastSwingDay(ctx) == localDate(now).toString()) return@run null
-            val swingSyms = ((if (swingOn) Store.allManual(ctx).filter { !Commodities.isCommodity(it) && !com.bws.trader.core.isIndexSymbol(it) }
+            val wholeMarket = if (swingOn && Store.config(ctx).tradeMarket)
+                Store.indexList(ctx, Store.scanUniverse(ctx)) + Store.fno(ctx)?.items?.values?.filter { !it.isIndex && !it.isCommodity }?.map { it.symbol }.orEmpty()
+                else emptyList()
+            val swingSyms = ((if (swingOn) (Store.allManual(ctx) + wholeMarket).filter { !Commodities.isCommodity(it) && !com.bws.trader.core.isIndexSymbol(it) }
                 else emptyList()) + swingHeld + "NIFTY").distinct()
             val daily = ConcurrentHashMap<String, List<Candle>>()
             val dp = Executors.newFixedThreadPool(6)
@@ -150,7 +159,8 @@ object Runner {
             }
 
             // NSE: 9:15 AM - 3:30 PM, no new trades after 2:45, square-off 3:15.
-            val newest = nseRows.maxOfOrNull { it.barTime } ?: 0L
+            // Newest candle among your list stocks or (whole-market mode) the scanned market.
+            val newest = maxOf(nseRows.maxOfOrNull { it.barTime } ?: 0L, nseData.values.maxOfOrNull { it.last().time } ?: 0L)
             if (Market.isOpen(now) && newest > Store.lastBar(ctx) && localDate(newest) == today) {
                 val bench = all["NIFTY"] ?: candleCache["NIFTY"]
                 engine.processBar(st, nseData, now, allow = { sym, side ->
@@ -245,7 +255,7 @@ object AutoLists {
 
     /** Returns a status message, or null if nothing was due. force = the Scan now button. */
     fun scanIfDue(ctx: Context, force: Boolean = false): String? {
-        if (!force && !Store.scanOn(ctx)) return null
+        if (!force && !Store.scanOn(ctx) && !Store.config(ctx).tradeMarket) return null
         val now = Instant.now().epochSecond
         val key = scanKey(now)
         if (!force && Store.lastScanKey(ctx) == key) return null
@@ -341,8 +351,9 @@ class TradeWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
         // NSE 9:15-3:30 and MCX 9:00-11:30 PM (plus a few minutes for the 11:15 PM square-off).
         if (!Market.isTradingDay(now) || mod < 9 * 60 || mod > 23 * 60 + 45) return Result.success()
         return try {
+            // Scan first: in whole-market mode the trading pass uses the scanner's fresh candles.
+            runCatching { AutoLists.scanIfDue(applicationContext) }
             Runner.runCycle(applicationContext)
-            AutoLists.scanIfDue(applicationContext)
             Result.success()
         } catch (_: Exception) {
             Result.retry()

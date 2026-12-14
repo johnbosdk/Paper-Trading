@@ -52,6 +52,7 @@ data class EngineConfig(
     val autoStocks: Boolean = true,       // ... for shares (intraday or swing)
     val autoFno: Boolean = true,          // ... for NSE futures and options
     val autoMcx: Boolean = true,          // ... for MCX commodities
+    val tradeMarket: Boolean = false,     // auto-trade the whole scanned market, not only your lists 1, 4 and 5
     val costPct: Double = 0.06,           // shares: round-trip charges % of turnover
     val slippagePct: Double = 0.05,       // shares: per side
     val noNewAfterMin: Int = 14 * 60 + 45,
