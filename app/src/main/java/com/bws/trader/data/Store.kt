@@ -88,9 +88,27 @@ object Store {
     /** Whether the market scan should run (lists 2 / 3, whole-market or movers trading). */
     fun needsScan(ctx: Context) = scanOn(ctx) || config(ctx).let { it.tradeMarket || it.tradeMovers }
 
+    // ── Speed: screens re-read saved data every second; parse it only when it actually changed ──
+    private val parsed = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Any?>>()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> cached(ctx: Context, key: String, parse: (String?) -> T): T {
+        val raw = p(ctx).getString(key, null)
+        val hit = parsed[key]
+        if (hit != null && (hit.first === raw || hit.first == (raw ?: ""))) return hit.second as T
+        val v = parse(raw)
+        parsed[key] = (raw ?: "") to v
+        return v
+    }
+
+    /** Read-only, cached copy of the paper account for the screens. Trading code uses state(), which it can change. */
+    fun stateView(ctx: Context): EngineState = cached(ctx, "engine") { state(ctx) }
+
     // Today's movers (list 7), worked out at each scan.
-    fun movers(ctx: Context): com.bws.trader.core.MoversResult? {
-        val raw = p(ctx).getString("movers", null) ?: return null
+    fun movers(ctx: Context): com.bws.trader.core.MoversResult? = cached(ctx, "movers") { moversParse(it) }
+
+    private fun moversParse(raw: String?): com.bws.trader.core.MoversResult? {
+        if (raw == null) return null
         return runCatching {
             val o = JSONObject(raw)
             fun list(k: String) = o.getJSONArray(k).let { a ->
@@ -118,8 +136,10 @@ object Store {
 
     class ScanResult(val time: Long, val scanned: Int, val universe: String, val stocks: List<ScanHit>, val options: List<ScanHit>)
 
-    fun scanResult(ctx: Context): ScanResult? {
-        val raw = p(ctx).getString("scanResult", null) ?: return null
+    fun scanResult(ctx: Context): ScanResult? = cached(ctx, "scanResult") { scanParse(it) }
+
+    private fun scanParse(raw: String?): ScanResult? {
+        if (raw == null) return null
         return runCatching {
             val o = JSONObject(raw)
             fun hits(a: JSONArray) = (0 until a.length()).map { i ->
@@ -206,9 +226,9 @@ object Store {
     fun setStatus(ctx: Context, s: String) = p(ctx).edit().putString("status", s).apply()
 
     // ── Prices and signals ──
-    fun ltp(ctx: Context): Map<String, Double> {
-        val o = JSONObject(p(ctx).getString("ltp", "{}") ?: "{}")
-        return o.keys().asSequence().associateWith { o.getDouble(it) }
+    fun ltp(ctx: Context): Map<String, Double> = cached(ctx, "ltp") { raw ->
+        val o = JSONObject(raw ?: "{}")
+        o.keys().asSequence().associateWith { o.getDouble(it) }
     }
 
     fun saveLtp(ctx: Context, m: Map<String, Double>) {
@@ -216,8 +236,10 @@ object Store {
         p(ctx).edit().putString("ltp", o.toString()).apply()
     }
 
-    fun signals(ctx: Context): List<SignalRow> {
-        val a = JSONArray(p(ctx).getString("signals", "[]") ?: "[]")
+    fun signals(ctx: Context): List<SignalRow> = cached(ctx, "signals") { raw -> signalsParse(raw) }
+
+    private fun signalsParse(raw: String?): List<SignalRow> {
+        val a = JSONArray(raw ?: "[]")
         return (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
             SignalRow(

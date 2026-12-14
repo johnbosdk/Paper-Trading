@@ -84,6 +84,7 @@ fun StockScreen(
     onExit: () -> Unit, inWatch: Boolean, onToggleWatch: () -> Unit,
     onCalibrate: (mcxPrice: Double, estimate: Double) -> String = { _, _ -> "" },
     calTick: Int = 0,
+    initialOrderSide: String? = null,   // long-press "Buy" / "Sell" opens the order box straight away
 ) {
     val appCtx = LocalContext.current.applicationContext
     val candles by produceState(initialValue = Runner.candleCache[symbol], symbol, calTick) {
@@ -116,7 +117,7 @@ fun StockScreen(
             },
         )
     }
-    var orderSide by remember { mutableStateOf<String?>(null) }
+    var orderSide by remember(symbol) { mutableStateOf(initialOrderSide) }
     var calOpen by remember { mutableStateOf(false) }
     val sig = remember(row, candles) { row ?: candles?.takeIf { it.size > 200 }?.let { Indicators.snapshot(symbol, it) } }
     val price = ltp ?: sig?.close

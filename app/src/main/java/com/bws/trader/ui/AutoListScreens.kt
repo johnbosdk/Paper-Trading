@@ -1,8 +1,11 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.bws.trader.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -178,7 +181,7 @@ fun CommodityScreen(signals: List<SignalRow>, ltp: Map<String, Double>, onOpen: 
 /** List 7: today's top gainers, top losers, most active stocks and F&O options among them, with BUY / HOLD / SELL. */
 @Composable
 fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>, cfg: com.bws.trader.core.EngineConfig,
-                 scanning: Boolean, onOpen: (String, Boolean) -> Unit, onScanNow: () -> Unit) {
+                 scanning: Boolean, onOpen: (String, Boolean) -> Unit, onScanNow: () -> Unit, onQuick: (String) -> Unit = {}) {
     var tab by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("G") }
     Column {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -199,7 +202,9 @@ fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>,
         HorizontalDivider()
         val list = when (tab) { "L" -> m?.losers; "A" -> m?.active; "O" -> m?.options; else -> m?.gainers }.orEmpty()
         // BUY / HOLD / SELL on the latest 15-min candle, checked against your strategy (same rules as auto trading).
-        val advice = androidx.compose.runtime.remember(list, cfg.strategy) {
+        // Worked out in the background so scrolling stays smooth.
+        val advice by androidx.compose.runtime.produceState<Map<String, Pair<String, String?>>>(emptyMap(), list, cfg.strategy) {
+          value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val nifty = com.bws.trader.data.Runner.candleCache["NIFTY"]
             list.associate { r ->
                 val c = com.bws.trader.data.Runner.candleCache[r.symbol]?.takeIf { it.size > 200 }
@@ -210,6 +215,7 @@ fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>,
                 else null
                 r.symbol to (act to why)
             }
+          }
         }
         if (list.isEmpty()) EmptyState(
             if (tab == "O") "No F&O stocks among today's movers yet." else "No data yet. The list fills after the first 15-minute candle (around 9:30 AM).",
@@ -219,7 +225,9 @@ fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>,
                 val price = ltp[r.symbol] ?: r.last
                 val (act, why) = advice[r.symbol] ?: ("" to null)
                 Row(
-                    Modifier.fillMaxWidth().clickable { onOpen(r.symbol, tab == "O") }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    Modifier.fillMaxWidth()
+                        .combinedClickable(onClick = { onOpen(r.symbol, tab == "O") }, onLongClick = { onQuick(r.symbol) })
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -237,7 +245,7 @@ fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(money(price), fontSize = 15.sp, color = pnlColor(r.pct))
+                        FlashPrice(price, pnlColor(r.pct))
                         Muted("${signed(r.pct)}%", 11)
                     }
                 }

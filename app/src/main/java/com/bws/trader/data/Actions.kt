@@ -100,6 +100,22 @@ object Actions {
         }
     }
 
+    /** Close every open paper position at the latest price. */
+    fun exitAll(ctx: Context): String {
+        val now = Instant.now().epochSecond
+        synchronized(Store.lock) {
+            val st = Store.state(ctx)
+            if (st.positions.isEmpty()) return "No open positions"
+            val engine = PaperEngine(Store.config(ctx))
+            engine.startDay(st, now)
+            val n = st.positions.size
+            val ltp = Store.ltp(ctx)
+            st.positions.values.toList().forEach { p -> engine.close(st, p.symbol, ltp[p.symbol] ?: p.spotEntry, now, "manual exit (all)") }
+            Store.saveState(ctx, st)
+            return "Exited $n positions · P&L ${PaperEngine.fmt(st.trades.takeLast(n).sumOf { it.net })}"
+        }
+    }
+
     /** Default size for the order box: shares for EQ, lots for FUT/OPT (at least 1). */
     fun suggestedSize(ctx: Context, symbol: String, spotSide: String, product: String): Int {
         val row = rowFor(ctx, symbol) ?: return 1

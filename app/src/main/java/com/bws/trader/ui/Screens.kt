@@ -1,9 +1,13 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.bws.trader.ui
 
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -135,19 +139,20 @@ fun Segmented(options: List<Pair<String, String>>, selected: String, enabled: (S
 @Composable
 fun Header(title: String, status: String, busy: Boolean, onRefresh: () -> Unit) {
     val open = Market.isOpen(Instant.now().epochSecond)
-    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp)) {
+    // Compact: one line for title, market status and refresh; one line for auto trading.
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            if (busy) CircularProgressIndicator(Modifier.size(22.dp).padding(2.dp), strokeWidth = 2.dp)
-            else IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Chip(if (open) "MARKET OPEN" else "MARKET CLOSED", if (open) Up else Color.Gray)
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.width(8.dp))
-            Muted(status, 11)
+            Chip(if (open) "OPEN" else "CLOSED", if (open) Up else Color.Gray)
+            Spacer(Modifier.width(4.dp))
+            Chip("PAPER", Accent)
+            Spacer(Modifier.width(6.dp))
+            Text(status, fontSize = 10.sp, color = Color.Gray, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (busy) CircularProgressIndicator(Modifier.size(22.dp).padding(2.dp), strokeWidth = 2.dp)
+            else IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         }
-        Spacer(Modifier.height(4.dp))
-        Chip("PAPER TRADING · VIRTUAL MONEY", Accent)
         AutoTradeBar()
         HorizontalDivider()
     }
@@ -163,12 +168,10 @@ fun AutoTradeBar() {
         Store.saveConfig(ctx, n)
         cfg = n
     }
-    Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Auto trading", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.width(6.dp))
-        Switch(checked = cfg.autoTrade, onCheckedChange = { on -> save { it.copy(autoTrade = on) } })
-    }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Auto", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (cfg.autoTrade) Up else Color.Gray)
+        Switch(checked = cfg.autoTrade, onCheckedChange = { on -> save { it.copy(autoTrade = on) } },
+            modifier = Modifier.scale(0.75f))
         listOf(
             Triple("Stocks", cfg.autoStocks) { on: Boolean -> save { it.copy(autoStocks = on) } },
             Triple("F&O", cfg.autoFno) { on: Boolean -> save { it.copy(autoFno = on) } },
@@ -187,15 +190,28 @@ fun AutoTradeBar() {
             )
         }
     }
-    Muted(if (!cfg.autoTrade) "Auto trading OFF: no new automatic trades. Open trades keep their stop, target and square-off."
-        else "Auto trading ON for: " + listOfNotNull("Stocks".takeIf { cfg.autoStocks }, "F&O".takeIf { cfg.autoFno },
-            "MCX".takeIf { cfg.autoMcx }).ifEmpty { listOf("nothing (tap Stocks, F&O or MCX)") }.joinToString(", ") +
-            when {
-                cfg.tradeMarket -> " · whole market (scanner list + all F&O + all MCX)"
-                cfg.tradeMovers -> " · your lists 1, 4, 5 + today's top movers (list 7)"
-                else -> " · your lists 1, 4, 5 only"
-            }, 11)
-    Spacer(Modifier.height(6.dp))
+    if (!cfg.autoTrade) Muted("Auto trading OFF: no new automatic trades (open trades still keep their stops).", 10)
+}
+
+/** A price that briefly flashes green when it ticks up and red when it ticks down, like broker apps. */
+@Composable
+fun FlashPrice(price: Double?, color: Color, fontSize: Int = 15) {
+    var last by remember { mutableStateOf(price) }
+    var flash by remember { mutableStateOf(Color.Transparent) }
+    androidx.compose.runtime.LaunchedEffect(price) {
+        val before = last
+        last = price
+        if (before != null && price != null && price != before) {
+            flash = (if (price > before) Up else Down).copy(alpha = 0.28f)
+            kotlinx.coroutines.delay(450)
+            flash = Color.Transparent
+        }
+    }
+    val bg by androidx.compose.animation.animateColorAsState(flash, androidx.compose.animation.core.tween(350), label = "flash")
+    Text(
+        money(price), fontSize = fontSize.sp, color = color, fontWeight = FontWeight.Medium,
+        modifier = Modifier.background(bg, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+    )
 }
 
 @Composable
@@ -210,6 +226,7 @@ const val WATCHLIST_MAX = 100
 fun WatchlistScreen(
     watch: List<String>, signals: List<SignalRow>, ltp: Map<String, Double>, holding: Set<String>, fno: FnoData?,
     equities: List<Equity>, onOpen: (String) -> Unit, onAdd: (String) -> Unit,
+    onQuick: (String) -> Unit = {},   // long-press: quick Buy / Sell
 ) {
     var query by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -280,7 +297,7 @@ fun WatchlistScreen(
                 if (results.isEmpty() && equities.isNotEmpty()) item { EmptyState("No NSE stock matches \"${query.trim()}\"") }
             }
         } else {
-            Muted("  ${watch.size} / $WATCHLIST_MAX · type to search all NSE stocks", 11)
+            Muted("  ${watch.size} / $WATCHLIST_MAX · long-press to buy / sell · swipe to change list", 11)
             LazyColumn {
                 items(watch, key = { it }) { sym ->
                     val r = bySym[sym]
@@ -289,12 +306,14 @@ fun WatchlistScreen(
                     val pct = if (r != null && r.prevClose > 0 && price != null) (price / r.prevClose - 1) * 100 else 0.0
                     val u = fno?.items?.get(sym)
                     Row(
-                        Modifier.fillMaxWidth().clickable { onOpen(sym) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth()
+                            .combinedClickable(onClick = { onOpen(sym) }, onLongClick = { onQuick(sym) })
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(sym, fontSize = 15.sp)
-                            Spacer(Modifier.height(4.dp))
+                            Text(sym, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(3.dp))
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Muted(if (u?.isIndex == true) "INDEX" else if (com.bws.trader.core.Commodities.isCommodity(sym)) "MCX" else "NSE", 10)
                                 if (!r?.action.isNullOrEmpty()) ActionChip(r!!.action) else SignalChip(r?.signal)
@@ -303,8 +322,8 @@ fun WatchlistScreen(
                             }
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(money(price), fontSize = 15.sp, color = pnlColor(chg))
-                            Spacer(Modifier.height(4.dp))
+                            FlashPrice(price, pnlColor(chg))
+                            Spacer(Modifier.height(2.dp))
                             Muted("${signed(chg)} (${signed(pct)}%)", 11)
                         }
                     }
@@ -433,7 +452,8 @@ fun OrdersScreen(orders: List<Order>, pending: List<PendingOrder> = emptyList(),
 
 // ───────── Positions ─────────
 @Composable
-fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Double>, onExit: (String) -> Unit) {
+fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Double>, onExit: (String) -> Unit,
+                    onExitAll: () -> Unit = {}) {
     val now = Instant.now().epochSecond
     val engine = remember(cfg) { PaperEngine(cfg) }
     val today = localDate(now)
@@ -451,6 +471,7 @@ fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Doub
                 Muted("Open ${signed(unreal)}  ·  Booked ${signed(booked)}", 12)
                 val investedAll = open.sumOf { engine.marginUsed(it) }
                 if (open.isNotEmpty()) Muted("Invested ₹${money(investedAll)} → Now ₹${money(investedAll + unreal)}", 12)
+                if (open.size > 1) TextButton(onClick = { confirm = "*ALL*" }) { Text("Exit all ${open.size} positions", color = Down) }
             }
             HorizontalDivider()
         }
@@ -501,9 +522,9 @@ fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Doub
     confirm?.let { sym ->
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text("Exit ${state.positions[sym]?.label ?: sym}?") },
-            text = { Text("Closes the paper position at the latest price.") },
-            confirmButton = { TextButton(onClick = { onExit(sym); confirm = null }) { Text("Exit", color = Down) } },
+            title = { Text(if (sym == "*ALL*") "Exit all ${state.positions.size} positions?" else "Exit ${state.positions[sym]?.label ?: sym}?") },
+            text = { Text("Closes ${if (sym == "*ALL*") "every open paper position" else "the paper position"} at the latest price.") },
+            confirmButton = { TextButton(onClick = { if (sym == "*ALL*") onExitAll() else onExit(sym); confirm = null }) { Text("Exit", color = Down) } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
     }

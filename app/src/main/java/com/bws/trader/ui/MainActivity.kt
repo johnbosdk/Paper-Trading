@@ -51,6 +51,8 @@ import com.bws.trader.data.Runner
 import com.bws.trader.data.Store
 import com.bws.trader.data.TradeWorker
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import androidx.lifecycle.repeatOnLifecycle
@@ -179,7 +181,7 @@ fun TraderApp() {
                         else -> Store.manualList(ctx, listIdx)
                     }
                 }
-                val syms = (listOfNotNull(openStock) + synchronized(Store.lock) { Store.state(ctx).positions.keys } + onScreen)
+                val syms = (listOfNotNull(openStock) + Store.stateView(ctx).positions.keys + onScreen)
                     .distinct().take(60)
                     .filter { if (com.bws.trader.core.Commodities.isCommodity(it)) Market.isCommodityOpen(t) else Market.isOpen(t) }
                 if (syms.isNotEmpty()) {
@@ -199,7 +201,7 @@ fun TraderApp() {
         }
     }
     val ltp = remember(tick, fast) { Store.ltp(ctx) + fast }
-    val state = remember(tick) { synchronized(Store.lock) { Store.state(ctx) } }
+    val state = remember(tick) { Store.stateView(ctx) }   // cached: re-parsed only when trades change
     val cfg = remember(tick) { Store.config(ctx) }
     val manualIdx = if (listIdx in Store.MANUAL_LISTS) listIdx else 1
     val watch = remember(tick, manualIdx) { Store.manualList(ctx, manualIdx) }
@@ -211,9 +213,35 @@ fun TraderApp() {
     val fno = remember(tick) { Store.fno(ctx) }
     val equities = remember(tick) { Store.equities(ctx) }
 
+    // Long-press quick order: which stock, then the side chosen (opens the order box directly).
+    var quickSym by remember { mutableStateOf<String?>(null) }
+    var openSide by remember { mutableStateOf<String?>(null) }
+    val quick: (String) -> Unit = { s -> quickSym = s }
+    quickSym?.let { qs ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { quickSym = null },
+            title = { Text(qs) },
+            text = { Text("Price ${money(ltp[qs] ?: signals.find { it.symbol == qs }?.close)}" +
+                (state.positions[qs]?.let { " · you hold ${it.label}" } ?: "")) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { openSide = "LONG"; openProduct = null; openStock = qs; quickSym = null }) {
+                    Text("BUY", color = Accent)
+                }
+            },
+            dismissButton = {
+                androidx.compose.foundation.layout.Row {
+                    androidx.compose.material3.TextButton(onClick = { openSide = null; openProduct = null; openStock = qs; quickSym = null }) { Text("Chart") }
+                    androidx.compose.material3.TextButton(onClick = { openSide = "SHORT"; openProduct = null; openStock = qs; quickSym = null }) {
+                        Text("SELL", color = Down)
+                    }
+                }
+            },
+        )
+    }
+
     val stock = openStock
     if (stock != null) {
-        BackHandler { openStock = null; openProduct = null }
+        BackHandler { openStock = null; openProduct = null; openSide = null }
         StockScreen(
             symbol = stock, row = signals.find { it.symbol == stock }, ltp = ltp[stock],
             position = state.positions[stock],
@@ -224,7 +252,8 @@ fun TraderApp() {
             initialProduct = openProduct,
             suggestedSize = { side, product -> Actions.suggestedSize(ctx, stock, side, product) },
             contractFor = { side, product, spot -> Actions.contractFor(ctx, stock, side, product, spot) },
-            onBack = { openStock = null; openProduct = null },
+            onBack = { openStock = null; openProduct = null; openSide = null },
+            initialOrderSide = openSide,
             onOrder = { side, size, product, limit, sl, tp -> say(Actions.order(ctx, stock, side, size, product, limit, sl, tp)); tick++ },
             onExit = { say(Actions.exit(ctx, stock)); tick++ },
             inWatch = stock in allWatch,
@@ -260,19 +289,33 @@ fun TraderApp() {
             Column(Modifier.padding(pad).fillMaxSize()) {
                 Header(tabs[tab].label, status, busy, refresh)
                 when (tab) {
-                    0 -> Column {
+                    // Swipe left / right anywhere on the list to move to the next / previous list.
+                    0 -> Column(Modifier.pointerInput(listIdx) {
+                        var dx = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { dx = 0f },
+                            onDragEnd = {
+                                val keys = LIST_NAMES.keys.toList()
+                                val i = keys.indexOf(listIdx)
+                                if (dx < -120 && i < keys.size - 1) listIdx = keys[i + 1]
+                                else if (dx > 120 && i > 0) listIdx = keys[i - 1]
+                            },
+                        ) { _, d -> dx += d }
+                    }) {
                         ListSelector(listIdx) { listIdx = it }
                         when (listIdx) {
                             6 -> CommodityScreen(signals, ltp, onOpen = { s -> openProduct = null; openStock = s })
                             7 -> MoversScreen(remember(tick) { Store.movers(ctx) }, ltp, cfg, scanning = scanBusy || AutoLists.scanning,
-                                onOpen = { s, opt -> openProduct = if (opt) "OPT" else null; openStock = s }, onScanNow = { scan(true) })
+                                onOpen = { s, opt -> openProduct = if (opt) "OPT" else null; openStock = s }, onScanNow = { scan(true) },
+                                onQuick = quick)
                             2, 3 -> AutoListScreen(scanResult, options = listIdx == 3, scanning = scanBusy || AutoLists.scanning,
                                 scanOn = scanOn, ltp = ltp,
                                 onOpen = { s -> openProduct = if (listIdx == 3) "OPT" else null; openStock = s },
                                 onScanNow = { scan(true) })
                             else -> WatchlistScreen(watch, signals, ltp, state.positions.keys, fno, equities,
                                 onOpen = { openStock = it },
-                                onAdd = { s -> Store.setManualList(ctx, manualIdx, watch + s); tick++; refresh(); say("$s added to list $manualIdx") })
+                                onAdd = { s -> Store.setManualList(ctx, manualIdx, watch + s); tick++; refresh(); say("$s added to list $manualIdx") },
+                                onQuick = quick)
                         }
                     }
                     1 -> FnoScreen(fno, watch, fnoBusy,
@@ -285,7 +328,8 @@ fun TraderApp() {
                             tick++
                         })
                     2 -> OrdersScreen(state.orders, state.pending, onCancel = { id -> say(Actions.cancelOrder(ctx, id)); tick++ })
-                    3 -> PositionsScreen(state, cfg, ltp, onExit = { s -> say(Actions.exit(ctx, s)); tick++ })
+                    3 -> PositionsScreen(state, cfg, ltp, onExit = { s -> say(Actions.exit(ctx, s)); tick++ },
+                        onExitAll = { say(Actions.exitAll(ctx)); tick++ })
                     else -> AccountScreen(ctx, state, cfg, ltp,
                         onReset = { Store.resetAccount(ctx); tick++; say("Paper account reset") },
                         onSaved = { tick++; say("Settings saved") })
