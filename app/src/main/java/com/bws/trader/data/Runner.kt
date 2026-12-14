@@ -74,15 +74,22 @@ object Runner {
             .filter { if (Commodities.isCommodity(it)) Market.isCommodityOpen(now) && mod < 23 * 60 + 15 else Market.isOpen(now) && mod < cfg.squareOffMin }
         if (syms.isEmpty()) return
         val px = ConcurrentHashMap<String, Double>()
-        val pool = Executors.newFixedThreadPool(minOf(6, syms.size))
-        try {
-            syms.map { s ->
-                pool.submit(Runnable {
-                    runCatching { Prices.lastPrice(ctx, s, now) }.getOrNull()?.takeIf { it > 0 && !it.isNaN() }?.let { px[s] = it }
-                })
-            }.forEach { it.get() }
-        } finally {
-            pool.shutdown()
+        // One batch request for all of them (Upstox takes up to 500 keys in one call, and it limits requests per user).
+        runCatching { Prices.lastPrices(ctx, syms, now) }.getOrDefault(emptyMap())
+            .forEach { (s, p) -> if (p > 0 && !p.isNaN()) px[s] = p }
+        // Anything the batch missed is asked for one by one, as before.
+        val missing = syms.filter { it !in px.keys }
+        if (missing.isNotEmpty()) {
+            val pool = Executors.newFixedThreadPool(minOf(6, missing.size))
+            try {
+                missing.map { s ->
+                    pool.submit(Runnable {
+                        runCatching { Prices.lastPrice(ctx, s, now) }.getOrNull()?.takeIf { it > 0 && !it.isNaN() }?.let { px[s] = it }
+                    })
+                }.forEach { it.get() }
+            } finally {
+                pool.shutdown()
+            }
         }
         if (px.isEmpty()) return
         val alerts = mutableListOf<String>()

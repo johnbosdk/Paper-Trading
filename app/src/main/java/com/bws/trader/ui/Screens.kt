@@ -69,6 +69,12 @@ import com.bws.trader.core.SignalRow
 import com.bws.trader.core.localDate
 import com.bws.trader.data.Market
 import com.bws.trader.data.Store
+import com.bws.trader.data.Upstox
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -643,6 +649,14 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     var nSig by remember { mutableStateOf(Store.notifySignals(ctx)) }
     var liveSec by remember { mutableStateOf(Store.liveSec(ctx)) }
     var nTrade by remember { mutableStateOf(Store.notifyTrades(ctx)) }
+    var upKey by remember { mutableStateOf(Store.upstoxKey(ctx)) }
+    var upSecret by remember { mutableStateOf(Store.upstoxSecret(ctx)) }
+    var upRedirect by remember { mutableStateOf(Store.upstoxRedirect(ctx)) }
+    var upAnalytics by remember { mutableStateOf("") }
+    var upCode by remember { mutableStateOf("") }
+    var upMsg by remember { mutableStateOf("") }
+    var upBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
 
     Text("Settings", fontSize = 18.sp, fontWeight = FontWeight.Medium)
@@ -725,6 +739,74 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
             "trading days). New signals still come on each finished 15-minute candle. Uses more battery and data."
         else "Updates about every 15 minutes in the background (Android decides the exact time). Lightest on battery.", 12,
     )
+    Spacer(Modifier.height(8.dp))
+    Text("Upstox live prices", fontWeight = FontWeight.Medium)
+    Muted("Live prices for NSE shares and indices from Upstox. Only prices are read; no orders are placed. Enter the " +
+        "API key and secret of your Upstox app and the redirect URL you registered with it. Yahoo prices are used whenever " +
+        "Upstox can't answer.", 12)
+    OutlinedTextField(value = upKey, onValueChange = { upKey = it }, label = { Text("API key") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    OutlinedTextField(value = upSecret, onValueChange = { upSecret = it }, label = { Text("API secret") }, singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    OutlinedTextField(value = upRedirect, onValueChange = { upRedirect = it }, label = { Text("Redirect URL") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    OutlinedTextField(value = upAnalytics, onValueChange = { upAnalytics = it }, label = { Text("Analytics token (optional, one year)") },
+        singleLine = true, visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    Muted("Optional, and it replaces the daily login. Create it on Upstox's Developer Apps page (Analytics tab, Generate Token) " +
+        "and paste it here once. It lasts a year and only reads prices; it can't place orders.", 12)
+    OutlinedButton(
+        onClick = {
+            upBusy = true
+            scope.launch {
+                val err = withContext(Dispatchers.IO) { Upstox.saveAnalytics(ctx, upAnalytics) }
+                upBusy = false
+                upMsg = if (err.isEmpty()) "Analytics token saved. Prices now use it." else err
+                if (err.isEmpty()) { upAnalytics = "" }
+            }
+        },
+        enabled = !upBusy && upAnalytics.isNotBlank(),
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Save analytics token") }
+    Muted(Upstox.status(ctx), 12)
+    OutlinedButton(
+        onClick = {
+            Store.setUpstoxApp(ctx, upKey, upSecret, upRedirect)
+            val loginIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(Upstox.loginUrl(ctx)))
+            loginIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            upMsg = runCatching {
+                ctx.startActivity(loginIntent)
+                "Log in in the browser. The page after login may not load: copy the whole address from the bar and paste it below."
+            }.getOrDefault("Couldn't open a browser on this phone.")
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("1. Open Upstox login") }
+    OutlinedTextField(value = upCode, onValueChange = { upCode = it }, label = { Text("2. Paste the code or the whole address") },
+        singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    Button(
+        onClick = {
+            Store.setUpstoxApp(ctx, upKey, upSecret, upRedirect)
+            upBusy = true
+            scope.launch {
+                val err = withContext(Dispatchers.IO) { Upstox.connect(ctx, upCode) }
+                upBusy = false
+                upMsg = if (err.isEmpty()) "Connected to Upstox." else err
+                if (err.isEmpty()) { upCode = "" }
+            }
+        },
+        enabled = !upBusy && upCode.isNotBlank(),
+        modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = AccentFill),
+    ) { Text(if (upBusy) "Connecting…" else "2. Connect") }
+    OutlinedButton(
+        onClick = {
+            Upstox.disconnect(ctx)
+            upMsg = "Disconnected. Prices come from Yahoo."
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Disconnect Upstox") }
+    if (upMsg.isNotEmpty()) Muted(upMsg, 12)
     Spacer(Modifier.height(8.dp))
     Text("Notifications", fontWeight = FontWeight.Medium)
     ToggleRow("New BUY / SELL signals", nSig) { nSig = it }

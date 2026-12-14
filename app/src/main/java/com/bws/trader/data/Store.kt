@@ -79,6 +79,31 @@ object Store {
     /** How often prices update: 30 or 60 seconds (also in the background, via LiveService), or 0 = every 15 minutes. */
     fun liveSec(ctx: Context) = p(ctx).getInt("liveSec", 60)
     fun setLiveSec(ctx: Context, s: Int) = p(ctx).edit().putInt("liveSec", s).apply()
+
+    /** Upstox login for live prices. The secret stays in this app's private storage and is only ever sent to Upstox. */
+    fun upstoxKey(ctx: Context) = p(ctx).getString("upstoxKey", "") ?: ""
+    fun upstoxSecret(ctx: Context) = p(ctx).getString("upstoxSecret", "") ?: ""
+    fun upstoxRedirect(ctx: Context) = p(ctx).getString("upstoxRedirect", "https://127.0.0.1")?.takeIf { it.isNotBlank() } ?: "https://127.0.0.1"
+    fun setUpstoxApp(ctx: Context, key: String, secret: String, redirect: String) {
+        p(ctx).edit().putString("upstoxKey", key.trim()).putString("upstoxSecret", secret.trim())
+            .putString("upstoxRedirect", redirect.trim()).apply()
+    }
+    fun upstoxToken(ctx: Context) = p(ctx).getString("upstoxToken", "") ?: ""
+    fun upstoxTokenTime(ctx: Context) = p(ctx).getLong("upstoxTokenTime", 0L)
+    fun setUpstoxToken(ctx: Context, token: String, time: Long) {
+        p(ctx).edit().putString("upstoxToken", token).putLong("upstoxTokenTime", time).apply()
+    }
+    /** The share and index list from Upstox (JSON), and when it was saved. */
+    fun upstoxMap(ctx: Context) = p(ctx).getString("upstoxMap", "") ?: ""
+    fun upstoxMapTime(ctx: Context) = p(ctx).getLong("upstoxMapTime", 0L)
+    fun setUpstoxMap(ctx: Context, json: String, time: Long) {
+        p(ctx).edit().putString("upstoxMap", json).putLong("upstoxMapTime", time).apply()
+    }
+    /** Upstox analytics token (one year, read-only). Optional: when saved it replaces the daily login. */
+    fun upstoxAnalytics(ctx: Context) = p(ctx).getString("upstoxAnalytics", "") ?: ""
+    fun setUpstoxAnalytics(ctx: Context, token: String) {
+        p(ctx).edit().putString("upstoxAnalytics", token).apply()
+    }
     fun scanUniverse(ctx: Context) = p(ctx).getString("scanUniverse", "NIFTY200") ?: "NIFTY200"
     fun setScan(ctx: Context, on: Boolean, universe: String) =
         p(ctx).edit().putBoolean("scanOn", on).putString("scanUniverse", universe).apply()
@@ -228,7 +253,13 @@ object Store {
     // ── Prices and signals ──
     fun ltp(ctx: Context): Map<String, Double> = cached(ctx, "ltp") { raw ->
         val o = JSONObject(raw ?: "{}")
-        o.keys().asSequence().associateWith { o.getDouble(it) }
+        val out = HashMap<String, Double>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k: String = keys.next()
+            out[k] = o.getDouble(k)
+        }
+        out
     }
 
     fun saveLtp(ctx: Context, m: Map<String, Double>) {
