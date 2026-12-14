@@ -329,8 +329,6 @@ object AutoLists {
                     pool.shutdown()
                 }
                 candles.forEach { (s, c) -> if (c.size > 200) Runner.candleCache[s] = c }
-                // List 7: today's top gainers, losers and most active (highest traded value) among the scanned stocks.
-                Store.saveMovers(ctx, com.bws.trader.core.Movers.compute(candles, now, skip = { com.bws.trader.core.isIndexSymbol(it) }))
 
                 val today = localDate(now)
                 val stockSet = stockUniverse.toSet()
@@ -346,6 +344,18 @@ object AutoLists {
                             optPremium = Pricing.optionPrice(ce, hit.close, now), lotSize = u.lotSize) else hit
                     }
                 }
+                // List 7: today's top gainers, losers and most active (highest traded value) among the scanned stocks,
+                // plus an Options tab: the F&O names among them with a suggested CE (rising) or PE (falling).
+                val mv = com.bws.trader.core.Movers.compute(candles, now, skip = { com.bws.trader.core.isIndexSymbol(it) })
+                val moverOpts = (mv.gainers + mv.losers + mv.active).distinctBy { it.symbol }.mapNotNull { r ->
+                    val u = fno?.items?.get(r.symbol) ?: return@mapNotNull null
+                    val c = candles[r.symbol] ?: return@mapNotNull null
+                    val ct = ContractPicker.pick(u, r.symbol, "OPT", if (r.pct >= 0) "LONG" else "SHORT", r.last,
+                        Pricing.historicalVolFor(r.symbol, c), today) ?: return@mapNotNull null
+                    r.copy(optLabel = contractLabel(r.symbol, ct), optPremium = Pricing.optionPrice(ct, r.last, now), lot = u.lotSize)
+                }.sortedByDescending { kotlin.math.abs(it.pct) }
+                Store.saveMovers(ctx, com.bws.trader.core.MoversResult(mv.time, mv.gainers, mv.losers, mv.active, moverOpts))
+
                 val order = compareBy<ScanHit>({ if (it.action == "BUY NOW") 0 else 1 }, { -it.signalTime }, { it.symbol })
                 val universeName = names[universe] ?: universe
                 Store.saveScanResult(ctx, Store.ScanResult(now, candles.size,

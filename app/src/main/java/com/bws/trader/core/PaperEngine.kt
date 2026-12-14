@@ -53,7 +53,7 @@ data class EngineConfig(
     val autoFno: Boolean = true,          // ... for NSE futures and options
     val autoMcx: Boolean = true,          // ... for MCX commodities
     val tradeMarket: Boolean = false,     // auto-trade the whole scanned market, not only your lists 1, 4 and 5
-    val tradeMovers: Boolean = false,     // also auto-trade today's top gainers, losers and most active stocks (list 7)
+    val tradeMovers: Boolean = true,     // also auto-trade today's top gainers, losers and most active stocks (list 7)
     val costPct: Double = 0.06,           // shares: round-trip charges % of turnover
     val slippagePct: Double = 0.05,       // shares: per side
     val noNewAfterMin: Int = 14 * 60 + 45,

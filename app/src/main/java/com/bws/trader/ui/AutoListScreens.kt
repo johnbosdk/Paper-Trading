@@ -175,18 +175,22 @@ fun CommodityScreen(signals: List<SignalRow>, ltp: Map<String, Double>, onOpen: 
     }
 }
 
-/** List 7: today's top gainers, top losers and most active stocks (highest value bought and sold). */
+/** List 7: today's top gainers, top losers, most active stocks and F&O options among them, with BUY / HOLD / SELL. */
 @Composable
-fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>, scanning: Boolean,
-                 onOpen: (String) -> Unit, onScanNow: () -> Unit) {
+fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>, cfg: com.bws.trader.core.EngineConfig,
+                 scanning: Boolean, onOpen: (String, Boolean) -> Unit, onScanNow: () -> Unit) {
     var tab by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("G") }
     Column {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Segmented(listOf("G" to "Top gainers", "L" to "Top losers", "A" to "Most active"), tab) { tab = it }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                Segmented(listOf("G" to "Gainers", "L" to "Losers", "A" to "Most active", "O" to "Options"), tab) { tab = it }
+            }
             Spacer(Modifier.height(6.dp))
             Muted(
                 (if (m == null) "Not scanned yet. " else "Updated ${hhmm(m.time)} from the 15-min scan (Nifty list + all F&O). ") +
-                    "Most active = highest value bought and sold today. Tap \"Top movers\" at the top to auto-trade these.", 11,
+                    "Suggestions use your strategy ${cfg.strategy}. " +
+                    if (cfg.tradeMovers && cfg.autoTrade) "Auto trading is ON for these." else "Tap \"Top movers\" at the top to auto-trade these.",
+                11,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = onScanNow, enabled = !scanning) { Text(if (scanning) "Scanning…" else "Scan now") }
@@ -194,18 +198,44 @@ fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>,
             }
         }
         HorizontalDivider()
-        val list = when (tab) { "L" -> m?.losers; "A" -> m?.active; else -> m?.gainers }.orEmpty()
-        if (list.isEmpty()) EmptyState("No data yet. The list fills after the first 15-minute candle (around 9:30 AM).")
+        val list = when (tab) { "L" -> m?.losers; "A" -> m?.active; "O" -> m?.options; else -> m?.gainers }.orEmpty()
+        // BUY / HOLD / SELL on the latest 15-min candle, checked against your strategy (same rules as auto trading).
+        val advice = androidx.compose.runtime.remember(list, cfg.strategy) {
+            val nifty = com.bws.trader.data.Runner.candleCache["NIFTY"]
+            list.associate { r ->
+                val c = com.bws.trader.data.Runner.candleCache[r.symbol]?.takeIf { it.size > 200 }
+                val act = c?.let { com.bws.trader.core.Indicators.marks(com.bws.trader.core.Indicators.analyze(it).state).action } ?: ""
+                val side = when (act) { "BUY NOW", "HOLD" -> "LONG"; "SELL NOW", "STAY OUT" -> "SHORT"; else -> null }
+                val why = if (c != null && side != null)
+                    com.bws.trader.core.Strategy.blockReason(cfg.strategy, c, nifty, side, high52 = com.bws.trader.data.Runner.high52[r.symbol])
+                else null
+                r.symbol to (act to why)
+            }
+        }
+        if (list.isEmpty()) EmptyState(
+            if (tab == "O") "No F&O stocks among today's movers yet." else "No data yet. The list fills after the first 15-minute candle (around 9:30 AM).",
+        )
         LazyColumn {
             items(list, key = { it.symbol }) { r ->
                 val price = ltp[r.symbol] ?: r.last
+                val (act, why) = advice[r.symbol] ?: ("" to null)
                 Row(
-                    Modifier.fillMaxWidth().clickable { onOpen(r.symbol) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    Modifier.fillMaxWidth().clickable { onOpen(r.symbol, tab == "O") }.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(r.symbol, fontSize = 15.sp)
-                        Muted("Traded today ₹ ${"%.1f".format(r.turnover / 1e7)} Cr", 11)
+                        Text(if (tab == "O") r.optLabel else r.symbol, fontSize = 15.sp)
+                        Spacer(Modifier.height(3.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (act.isNotEmpty()) ActionChip(act) else Chip("NO DATA", Color.Gray)
+                        }
+                        Muted(
+                            when {
+                                tab == "O" -> "Premium ≈ ₹${money(r.optPremium)} (est.) · lot ${r.lot} · ${r.symbol} ${signed(r.pct)}%"
+                                else -> "Traded today ₹ ${"%.1f".format(r.turnover / 1e7)} Cr"
+                            } + if (why != null) " · ${cfg.strategy}: skip ($why)" else "",
+                            11,
+                        )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(money(price), fontSize = 15.sp, color = pnlColor(r.pct))

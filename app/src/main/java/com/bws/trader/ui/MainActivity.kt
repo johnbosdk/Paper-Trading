@@ -168,17 +168,33 @@ fun TraderApp() {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             while (true) {
                 val t = Instant.now().epochSecond
-                val syms = (listOfNotNull(openStock) + synchronized(Store.lock) { Store.state(ctx).positions.keys }).distinct().take(20)
+                // What's on screen: the open stock, your positions and the list you're looking at.
+                val onScreen = withContext(Dispatchers.IO) {
+                    if (openStock != null || tab != 0) emptyList()
+                    else when (listIdx) {
+                        2 -> Store.scanResult(ctx)?.stocks?.map { it.symbol }.orEmpty()
+                        3 -> Store.scanResult(ctx)?.options?.map { it.symbol }.orEmpty()
+                        6 -> com.bws.trader.core.Commodities.ALL.map { it.symbol }
+                        7 -> Store.movers(ctx)?.let { m -> (m.gainers + m.losers + m.active + m.options).map { it.symbol } }.orEmpty()
+                        else -> Store.manualList(ctx, listIdx)
+                    }
+                }
+                val syms = (listOfNotNull(openStock) + synchronized(Store.lock) { Store.state(ctx).positions.keys } + onScreen)
+                    .distinct().take(60)
                     .filter { if (com.bws.trader.core.Commodities.isCommodity(it)) Market.isCommodityOpen(t) else Market.isOpen(t) }
                 if (syms.isNotEmpty()) {
                     val got = withContext(Dispatchers.IO) {
-                        syms.map { s -> async { s to runCatching { com.bws.trader.data.Prices.lastPrice(ctx, s, t) }.getOrNull() } }
-                            .awaitAll().mapNotNull { (s, p) -> p?.takeIf { !it.isNaN() && it > 0 }?.let { s to it } }.toMap()
+                        // Many symbols in a few requests; if that fails, one by one for the first few.
+                        val batch = runCatching { com.bws.trader.data.Prices.lastPrices(ctx, syms, t) }.getOrDefault(emptyMap())
+                        batch.ifEmpty {
+                            syms.take(6).map { s -> async { s to runCatching { com.bws.trader.data.Prices.lastPrice(ctx, s, t) }.getOrNull() } }
+                                .awaitAll().mapNotNull { (s, p) -> p?.takeIf { !it.isNaN() && it > 0 }?.let { s to it } }.toMap()
+                        }
                     }
                     fast = got   // only the symbols being watched right now
                 }
-                // Every second for up to 3 symbols (e.g. the stock you have open); every 2 s for more, so Yahoo doesn't block us.
-                delay(if (syms.size <= 3) 1_000 else 2_000)
+                // Every second for up to 20 symbols (one request); every 2 s for longer lists, so Yahoo doesn't block us.
+                delay(if (syms.size <= 20) 1_000 else 2_000)
             }
         }
     }
@@ -248,8 +264,8 @@ fun TraderApp() {
                         ListSelector(listIdx) { listIdx = it }
                         when (listIdx) {
                             6 -> CommodityScreen(signals, ltp, onOpen = { s -> openProduct = null; openStock = s })
-                            7 -> MoversScreen(remember(tick) { Store.movers(ctx) }, ltp, scanning = scanBusy || AutoLists.scanning,
-                                onOpen = { s -> openProduct = null; openStock = s }, onScanNow = { scan(true) })
+                            7 -> MoversScreen(remember(tick) { Store.movers(ctx) }, ltp, cfg, scanning = scanBusy || AutoLists.scanning,
+                                onOpen = { s, opt -> openProduct = if (opt) "OPT" else null; openStock = s }, onScanNow = { scan(true) })
                             2, 3 -> AutoListScreen(scanResult, options = listIdx == 3, scanning = scanBusy || AutoLists.scanning,
                                 scanOn = scanOn, ltp = ltp,
                                 onOpen = { s -> openProduct = if (listIdx == 3) "OPT" else null; openStock = s },

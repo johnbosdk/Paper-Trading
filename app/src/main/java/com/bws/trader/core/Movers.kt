@@ -3,9 +3,13 @@ package com.bws.trader.core
 import java.time.ZoneId
 
 /** One stock in today's movers lists. turnover = traded value today in rupees (price × shares). */
-data class Mover(val symbol: String, val last: Double, val pct: Double, val turnover: Double)
+data class Mover(
+    val symbol: String, val last: Double, val pct: Double, val turnover: Double,
+    val optLabel: String = "", val optPremium: Double = Double.NaN, val lot: Int = 0,   // options tab: suggested CE / PE
+)
 
-class MoversResult(val time: Long, val gainers: List<Mover>, val losers: List<Mover>, val active: List<Mover>) {
+class MoversResult(val time: Long, val gainers: List<Mover>, val losers: List<Mover>, val active: List<Mover>,
+                   val options: List<Mover> = emptyList()) {
     val symbols: Set<String> get() = (gainers + losers + active).map { it.symbol }.toSet()
 }
 

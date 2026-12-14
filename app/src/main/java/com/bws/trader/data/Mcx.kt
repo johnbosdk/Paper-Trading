@@ -51,6 +51,16 @@ object Prices {
         return Yahoo.lastPrice(symbol) * Commodities.inrFactor(c, rate, Store.calibration(ctx, c.base))
     }
 
+    /** Latest prices for many symbols in a few requests (commodities in rupees), for the 1-second watchlist ticker. */
+    fun lastPrices(ctx: Context, symbols: List<String>, nowSec: Long): Map<String, Double> {
+        val raw = Yahoo.lastPrices(symbols)
+        val rate = if (symbols.any { Commodities.isCommodity(it) }) runCatching { usdInr(ctx, nowSec) }.getOrDefault(Double.NaN) else Double.NaN
+        return raw.mapNotNull { (s, p) ->
+            val c = Commodities.get(s) ?: return@mapNotNull s to p
+            if (rate.isNaN()) null else s to p * Commodities.inrFactor(c, rate, Store.calibration(ctx, c.base))
+        }.toMap()
+    }
+
     /** Chart candles of any timeframe; commodities converted to rupees like [quote]. */
     fun candles(ctx: Context, symbol: String, nowSec: Long, minutes: Int): List<com.bws.trader.core.Candle> {
         val c = Commodities.get(symbol) ?: return Yahoo.candles(symbol, nowSec, minutes)

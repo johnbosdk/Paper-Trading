@@ -81,6 +81,51 @@ object Yahoo {
         }
     }
 
+    /**
+     * Latest prices for many symbols at once (20 per request, Yahoo's "spark" endpoint), for the 1-second
+     * watchlist ticker. Symbols Yahoo doesn't answer for are simply missing from the result.
+     */
+    fun lastPrices(symbols: List<String>): Map<String, Double> {
+        val out = HashMap<String, Double>()
+        for (chunk in symbols.distinct().chunked(20)) {
+            val byTicker = chunk.associateBy { ticker(it) }
+            val enc = URLEncoder.encode(byTicker.keys.joinToString(","), "UTF-8")
+            val conn = URL("https://query1.finance.yahoo.com/v8/finance/spark?symbols=$enc&range=1d&interval=5m")
+                .openConnection() as HttpURLConnection
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 5_000
+            try {
+                if (conn.responseCode != 200) continue
+                val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                fun put(t: String, p: Double) { val s = byTicker[t] ?: return; if (!p.isNaN() && p > 0) out[s] = p }
+                val spark = root.optJSONObject("spark")
+                if (spark != null) {
+                    // {"spark":{"result":[{"symbol":"TCS.NS","response":[{"meta":{"regularMarketPrice":...}}]}]}}
+                    val arr = spark.optJSONArray("result") ?: continue
+                    for (i in 0 until arr.length()) {
+                        val r = arr.optJSONObject(i) ?: continue
+                        val meta = r.optJSONArray("response")?.optJSONObject(0)?.optJSONObject("meta") ?: continue
+                        put(r.optString("symbol"), meta.optDouble("regularMarketPrice"))
+                    }
+                } else {
+                    // {"TCS.NS":{"close":[...],...}, ...}
+                    for (t in root.keys()) {
+                        val o = root.optJSONObject(t) ?: continue
+                        val closes = o.optJSONArray("close")
+                        var last = Double.NaN
+                        if (closes != null) for (i in closes.length() - 1 downTo 0) if (!closes.isNull(i)) { last = closes.getDouble(i); break }
+                        put(t, if (last.isNaN()) o.optDouble("regularMarketPrice") else last)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return out
+    }
+
     /** Saved 15-minute history per symbol (raw Yahoo prices), for the fast path above. */
     private val hist = java.util.concurrent.ConcurrentHashMap<String, List<Candle>>()
 

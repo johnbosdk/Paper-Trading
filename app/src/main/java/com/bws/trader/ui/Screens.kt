@@ -449,6 +449,8 @@ fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Doub
                 Muted("Total P&L today", 13)
                 Text(signed(unreal + booked), fontSize = 28.sp, color = pnlColor(unreal + booked))
                 Muted("Open ${signed(unreal)}  ·  Booked ${signed(booked)}", 12)
+                val investedAll = open.sumOf { engine.marginUsed(it) }
+                if (open.isNotEmpty()) Muted("Invested ₹${money(investedAll)} → Now ₹${money(investedAll + unreal)}", 12)
             }
             HorizontalDivider()
         }
@@ -470,6 +472,11 @@ fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Doub
                     Spacer(Modifier.height(4.dp))
                     Text(p.label, fontSize = 15.sp)
                     Muted("Avg ${money(p.entry)} · LTP ${money(mark)}${if (p.product == "OPT") " (est.)" else ""}", 11)
+                    val invested = engine.marginUsed(p)
+                    Text(
+                        "${if (p.product == "FUT") "Margin" else "Invested"} ₹${money(invested)} → Now ₹${money(invested + pnl)}",
+                        fontSize = 12.sp, color = pnlColor(pnl),
+                    )
                     Muted("${if (p.product == "EQ") "" else "Stock "}SL ${money(p.sl)}${if (p.trailing) " (trailing)" else " · TGT ${money(p.tp)}"} · ${p.source}", 11)
                 }
                 Column(horizontalAlignment = Alignment.End) {

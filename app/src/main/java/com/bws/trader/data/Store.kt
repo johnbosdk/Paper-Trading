@@ -96,19 +96,24 @@ object Store {
             fun list(k: String) = o.getJSONArray(k).let { a ->
                 (0 until a.length()).map { i ->
                     val x = a.getJSONObject(i)
-                    com.bws.trader.core.Mover(x.getString("s"), x.getDouble("l"), x.getDouble("p"), x.getDouble("v"))
+                    com.bws.trader.core.Mover(x.getString("s"), x.getDouble("l"), x.getDouble("p"), x.getDouble("v"),
+                        x.optString("ol", ""), x.optDouble("op", Double.NaN), x.optInt("lot", 0))
                 }
             }
-            com.bws.trader.core.MoversResult(o.getLong("t"), list("g"), list("d"), list("a"))
+            com.bws.trader.core.MoversResult(o.getLong("t"), list("g"), list("d"), list("a"),
+                if (o.has("o")) list("o") else emptyList())
         }.getOrNull()
     }
 
     fun saveMovers(ctx: Context, m: com.bws.trader.core.MoversResult) {
         fun arr(l: List<com.bws.trader.core.Mover>) = JSONArray().also { a ->
-            l.forEach { a.put(JSONObject().put("s", it.symbol).put("l", safe(it.last)).put("p", safe(it.pct)).put("v", safe(it.turnover))) }
+            l.forEach {
+                a.put(JSONObject().put("s", it.symbol).put("l", safe(it.last)).put("p", safe(it.pct)).put("v", safe(it.turnover))
+                    .put("ol", it.optLabel).put("op", safe(it.optPremium)).put("lot", it.lot))
+            }
         }
         p(ctx).edit().putString("movers", JSONObject().put("t", m.time).put("g", arr(m.gainers)).put("d", arr(m.losers))
-            .put("a", arr(m.active)).toString()).apply()
+            .put("a", arr(m.active)).put("o", arr(m.options)).toString()).apply()
     }
 
     class ScanResult(val time: Long, val scanned: Int, val universe: String, val stocks: List<ScanHit>, val options: List<ScanHit>)
