@@ -38,7 +38,8 @@ object Actions {
 
     /** spotSide: LONG for a BUY tap, SHORT for a SELL tap. size = shares (EQ) or lots (FUT/OPT). */
     /** limit = "buy at" / "sell at" price on the share or underlying price (null = market order now). */
-    fun order(ctx: Context, symbol: String, spotSide: String, size: Int, product: String, limit: Double? = null): String {
+    fun order(ctx: Context, symbol: String, spotSide: String, size: Int, product: String, limit: Double? = null,
+              stopLoss: Double? = null, target: Double? = null): String {
         val now = Instant.now().epochSecond
         synchronized(Store.lock) {
             val st = Store.state(ctx)
@@ -65,11 +66,11 @@ object Actions {
             if (swingEq && spotSide == "SHORT") return "Swing mode is long only: shares can't be held short overnight. Use futures or options, or turn swing mode off."
             val atr = if (swingEq) dailyAtr(symbol) ?: row.atr * 5 else row.atr
             if (limit != null) {
-                val msg = engine.placeLimit(st, symbol, spotSide, limit, size, c, atr, now)
+                val msg = engine.placeLimit(st, symbol, spotSide, limit, size, c, atr, now, stopLoss, target)
                 Store.saveState(ctx, st)
                 return msg
             }
-            val ok = engine.open(st, symbol, spotSide, spot, atr, now, row.barTime, "manual", size, c)
+            val ok = engine.open(st, symbol, spotSide, spot, atr, now, row.barTime, "manual", size, c, stopLoss = stopLoss, target = target)
             if (!ok) return engine.lastError ?: "Order not placed"
             Store.saveState(ctx, st)
             return engine.messages.firstOrNull() ?: "Order placed"

@@ -85,6 +85,32 @@ object Store {
     fun lastScanKey(ctx: Context) = p(ctx).getString("lastScanKey", "") ?: ""
     fun setLastScanKey(ctx: Context, k: String) = p(ctx).edit().putString("lastScanKey", k).apply()
 
+    /** Whether the market scan should run (lists 2 / 3, whole-market or movers trading). */
+    fun needsScan(ctx: Context) = scanOn(ctx) || config(ctx).let { it.tradeMarket || it.tradeMovers }
+
+    // Today's movers (list 7), worked out at each scan.
+    fun movers(ctx: Context): com.bws.trader.core.MoversResult? {
+        val raw = p(ctx).getString("movers", null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            fun list(k: String) = o.getJSONArray(k).let { a ->
+                (0 until a.length()).map { i ->
+                    val x = a.getJSONObject(i)
+                    com.bws.trader.core.Mover(x.getString("s"), x.getDouble("l"), x.getDouble("p"), x.getDouble("v"))
+                }
+            }
+            com.bws.trader.core.MoversResult(o.getLong("t"), list("g"), list("d"), list("a"))
+        }.getOrNull()
+    }
+
+    fun saveMovers(ctx: Context, m: com.bws.trader.core.MoversResult) {
+        fun arr(l: List<com.bws.trader.core.Mover>) = JSONArray().also { a ->
+            l.forEach { a.put(JSONObject().put("s", it.symbol).put("l", safe(it.last)).put("p", safe(it.pct)).put("v", safe(it.turnover))) }
+        }
+        p(ctx).edit().putString("movers", JSONObject().put("t", m.time).put("g", arr(m.gainers)).put("d", arr(m.losers))
+            .put("a", arr(m.active)).toString()).apply()
+    }
+
     class ScanResult(val time: Long, val scanned: Int, val universe: String, val stocks: List<ScanHit>, val options: List<ScanHit>)
 
     fun scanResult(ctx: Context): ScanResult? {
@@ -134,6 +160,7 @@ object Store {
             autoFno = s.getBoolean("autoFno", d.autoFno),
             autoMcx = s.getBoolean("autoMcx", d.autoMcx),
             tradeMarket = s.getBoolean("tradeMarket", d.tradeMarket),
+            tradeMovers = s.getBoolean("tradeMovers", d.tradeMovers),
             fnoMode = s.getString("fnoMode", d.fnoMode) ?: d.fnoMode,
             futMarginPct = s.getString("futMarginPct", null)?.toDoubleOrNull() ?: d.futMarginPct,
             optBudgetPct = s.getString("optBudgetPct", null)?.toDoubleOrNull() ?: d.optBudgetPct,
@@ -153,6 +180,7 @@ object Store {
             .putBoolean("autoFno", c.autoFno)
             .putBoolean("autoMcx", c.autoMcx)
             .putBoolean("tradeMarket", c.tradeMarket)
+            .putBoolean("tradeMovers", c.tradeMovers)
             .putString("fnoMode", c.fnoMode)
             .putString("futMarginPct", c.futMarginPct.toString())
             .putString("optBudgetPct", c.optBudgetPct.toString())
@@ -249,6 +277,7 @@ object Store {
                 Contract(x.optString("product", "EQ"), x.optInt("lotSize", 1), x.optString("optType", ""),
                     x.optDouble("strike", 0.0), x.optString("expiry", ""), x.optDouble("sigma", 0.0)),
                 x.getDouble("atr"), x.getLong("placed"), x.optString("label", x.getString("symbol")),
+                x.optDouble("sl", Double.NaN), x.optDouble("tp", Double.NaN),
             ))
         }
         return st
@@ -278,7 +307,8 @@ object Store {
             pd.put(JSONObject().put("id", x.id).put("symbol", x.symbol).put("spotSide", x.spotSide).put("size", x.size)
                 .put("limit", x.limit).put("product", x.contract.product).put("lotSize", x.contract.lotSize)
                 .put("optType", x.contract.optType).put("strike", x.contract.strike).put("expiry", x.contract.expiry)
-                .put("sigma", x.contract.sigma).put("atr", safe(x.atr)).put("placed", x.placedTime).put("label", x.label))
+                .put("sigma", x.contract.sigma).put("atr", safe(x.atr)).put("placed", x.placedTime).put("label", x.label)
+                .put("sl", safe(x.stopLoss)).put("tp", safe(x.target)))
         }
         val o = JSONObject().put("day", st.day).put("dayPnl", st.dayPnl).put("positions", ps).put("trades", ts).put("orders", os)
             .put("pending", pd)

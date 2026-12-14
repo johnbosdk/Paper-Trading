@@ -61,6 +61,52 @@ object Runner {
     val high52 = ConcurrentHashMap<String, Double>()
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
 
+    /**
+     * 1-second mode: between full updates, fetch just the latest price of what you hold (and open limit orders),
+     * then check stops, targets and limit orders. Signals and new trades still come from the full update.
+     */
+    fun fastTick(ctx: Context) {
+        val now = Instant.now().epochSecond
+        val mod = minuteOfDay(now)
+        val cfg = Store.config(ctx)
+        val syms = synchronized(Store.lock) { Store.state(ctx).let { it.positions.keys + it.pending.map { o -> o.symbol } } }
+            .distinct().take(20)
+            .filter { if (Commodities.isCommodity(it)) Market.isCommodityOpen(now) && mod < 23 * 60 + 15 else Market.isOpen(now) && mod < cfg.squareOffMin }
+        if (syms.isEmpty()) return
+        val px = ConcurrentHashMap<String, Double>()
+        val pool = Executors.newFixedThreadPool(minOf(6, syms.size))
+        try {
+            syms.map { s ->
+                pool.submit(Runnable {
+                    runCatching { Prices.lastPrice(ctx, s, now) }.getOrNull()?.takeIf { it > 0 && !it.isNaN() }?.let { px[s] = it }
+                })
+            }.forEach { it.get() }
+        } finally {
+            pool.shutdown()
+        }
+        if (px.isEmpty()) return
+        val alerts = mutableListOf<String>()
+        synchronized(Store.lock) {
+            Store.saveLtp(ctx, Store.ltp(ctx) + px)
+            val st = Store.state(ctx)
+            val nse = PaperEngine(cfg, Rules())
+            val mcx = PaperEngine(cfg.copy(noNewAfterMin = 23 * 60, squareOffMin = 23 * 60 + 15), Rules())
+            nse.startDay(st, now)
+            val range: (String) -> Pair<Double, Double>? = { s -> px[s]?.let { it to it } }
+            val barOf: (String) -> Long = { now }
+            nse.checkPending(st, range, now, barOf) { !Commodities.isCommodity(it) }
+            mcx.checkPending(st, range, now, barOf) { Commodities.isCommodity(it) }
+            nse.checkLive(st, px.filterKeys { !Commodities.isCommodity(it) }, now)
+            mcx.checkLive(st, px.filterKeys { Commodities.isCommodity(it) }, now)
+            val msgs = nse.messages + mcx.messages
+            if (msgs.isNotEmpty()) {
+                Store.saveState(ctx, st)
+                if (Store.notifyTrades(ctx)) alerts += msgs
+            }
+        }
+        alerts.forEach { Notifier.send(ctx, "Paper trade", it) }
+    }
+
     @Synchronized
     fun runCycle(ctx: Context): String {
         val now = Instant.now().epochSecond
@@ -101,9 +147,12 @@ object Runner {
         // Whole-market mode adds every stock the scanner downloaded for this same 15-minute candle
         // (Nifty 100/200/500 + all F&O stocks and indices) and all MCX commodities.
         val tradeMarket = Store.config(ctx).tradeMarket
+        // Movers mode adds today's top gainers, losers and most active stocks (list 7).
+        val moverSet = if (Store.config(ctx).tradeMovers) Store.movers(ctx)?.symbols.orEmpty() else emptySet()
         val newestBar = all.values.maxOfOrNull { it.last().time } ?: 0L
-        val marketData: Map<String, List<Candle>> = if (!tradeMarket || newestBar == 0L) emptyMap()
-            else candleCache.filter { (s, c) -> !Commodities.isCommodity(s) && s !in all && c.size > rules.long && c.last().time == newestBar }
+        val marketData: Map<String, List<Candle>> = if ((!tradeMarket && moverSet.isEmpty()) || newestBar == 0L) emptyMap()
+            else candleCache.filter { (s, c) -> !Commodities.isCommodity(s) && s !in all && c.size > rules.long &&
+                c.last().time == newestBar && (tradeMarket || s in moverSet) }
         val nseData = all.filterKeys { !Commodities.isCommodity(it) && it in inLists } + marketData
         val mcxData = all.filterKeys { Commodities.isCommodity(it) && (tradeMarket || it in inLists) }
         val nseRows = fresh.filter { !Commodities.isCommodity(it.symbol) && it.symbol in inLists }
@@ -255,7 +304,7 @@ object AutoLists {
 
     /** Returns a status message, or null if nothing was due. force = the Scan now button. */
     fun scanIfDue(ctx: Context, force: Boolean = false): String? {
-        if (!force && !Store.scanOn(ctx) && !Store.config(ctx).tradeMarket) return null
+        if (!force && !Store.needsScan(ctx)) return null
         val now = Instant.now().epochSecond
         val key = scanKey(now)
         if (!force && Store.lastScanKey(ctx) == key) return null
@@ -280,6 +329,8 @@ object AutoLists {
                     pool.shutdown()
                 }
                 candles.forEach { (s, c) -> if (c.size > 200) Runner.candleCache[s] = c }
+                // List 7: today's top gainers, losers and most active (highest traded value) among the scanned stocks.
+                Store.saveMovers(ctx, com.bws.trader.core.Movers.compute(candles, now, skip = { com.bws.trader.core.isIndexSymbol(it) }))
 
                 val today = localDate(now)
                 val stockSet = stockUniverse.toSet()

@@ -114,7 +114,7 @@ fun TraderApp() {
             busy = true
             scope.launch {
                 withContext(Dispatchers.IO) {
-                    if (Store.config(ctx).tradeMarket) runCatching { AutoLists.scanIfDue(ctx) }   // fresh candles for the whole market
+                    if (Store.config(ctx).let { it.tradeMarket || it.tradeMovers }) runCatching { AutoLists.scanIfDue(ctx) }   // fresh candles
                     runCatching { Runner.runCycle(ctx) }
                 }
                 busy = false
@@ -151,7 +151,7 @@ fun TraderApp() {
         while (true) {
             // With live updates on, the background service does the work; the screen just re-reads the results.
             val sec = Store.liveSec(ctx)
-            delay(if (sec > 0) sec * 1000L else 60_000L)
+            delay(if (sec > 0) maxOf(sec, 2) * 1000L else 60_000L)
             if (sec > 0) { tick++; continue }
             val t = Instant.now().epochSecond
             // NSE hours: every minute. MCX evening: every minute too (NSE prices are only re-fetched every 30 min then).
@@ -160,7 +160,7 @@ fun TraderApp() {
     }
 
     val signals = remember(tick) { Store.signals(ctx) }
-    // Fast on-screen prices: every 2 seconds for the stock you have open and your open positions
+    // Fast on-screen prices: every 1-2 seconds for the stock you have open and your open positions
     // (screen only; stops and trades still use the 30 / 60 s updates). Paused when the app isn't visible.
     var fast by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
@@ -177,7 +177,8 @@ fun TraderApp() {
                     }
                     fast = got   // only the symbols being watched right now
                 }
-                delay(2_000)
+                // Every second for up to 3 symbols (e.g. the stock you have open); every 2 s for more, so Yahoo doesn't block us.
+                delay(if (syms.size <= 3) 1_000 else 2_000)
             }
         }
     }
@@ -208,7 +209,7 @@ fun TraderApp() {
             suggestedSize = { side, product -> Actions.suggestedSize(ctx, stock, side, product) },
             contractFor = { side, product, spot -> Actions.contractFor(ctx, stock, side, product, spot) },
             onBack = { openStock = null; openProduct = null },
-            onOrder = { side, size, product, limit -> say(Actions.order(ctx, stock, side, size, product, limit)); tick++ },
+            onOrder = { side, size, product, limit, sl, tp -> say(Actions.order(ctx, stock, side, size, product, limit, sl, tp)); tick++ },
             onExit = { say(Actions.exit(ctx, stock)); tick++ },
             inWatch = stock in allWatch,
             onToggleWatch = {
@@ -247,6 +248,8 @@ fun TraderApp() {
                         ListSelector(listIdx) { listIdx = it }
                         when (listIdx) {
                             6 -> CommodityScreen(signals, ltp, onOpen = { s -> openProduct = null; openStock = s })
+                            7 -> MoversScreen(remember(tick) { Store.movers(ctx) }, ltp, scanning = scanBusy || AutoLists.scanning,
+                                onOpen = { s -> openProduct = null; openStock = s }, onScanNow = { scan(true) })
                             2, 3 -> AutoListScreen(scanResult, options = listIdx == 3, scanning = scanBusy || AutoLists.scanning,
                                 scanOn = scanOn, ltp = ltp,
                                 onOpen = { s -> openProduct = if (listIdx == 3) "OPT" else null; openStock = s },

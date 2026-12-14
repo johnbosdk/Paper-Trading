@@ -174,6 +174,7 @@ fun AutoTradeBar() {
             Triple("F&O", cfg.autoFno) { on: Boolean -> save { it.copy(autoFno = on) } },
             Triple("MCX", cfg.autoMcx) { on: Boolean -> save { it.copy(autoMcx = on) } },
             Triple("Whole market", cfg.tradeMarket) { on: Boolean -> save { it.copy(tradeMarket = on) } },
+            Triple("Top movers", cfg.tradeMovers) { on: Boolean -> save { it.copy(tradeMovers = on) } },
         ).forEach { (label, on, set) ->
             val active = cfg.autoTrade && on
             Text(
@@ -189,7 +190,11 @@ fun AutoTradeBar() {
     Muted(if (!cfg.autoTrade) "Auto trading OFF: no new automatic trades. Open trades keep their stop, target and square-off."
         else "Auto trading ON for: " + listOfNotNull("Stocks".takeIf { cfg.autoStocks }, "F&O".takeIf { cfg.autoFno },
             "MCX".takeIf { cfg.autoMcx }).ifEmpty { listOf("nothing (tap Stocks, F&O or MCX)") }.joinToString(", ") +
-            if (cfg.tradeMarket) " · whole market (scanner list + all F&O + all MCX)" else " · your lists 1, 4, 5 only", 11)
+            when {
+                cfg.tradeMarket -> " · whole market (scanner list + all F&O + all MCX)"
+                cfg.tradeMovers -> " · your lists 1, 4, 5 + today's top movers (list 7)"
+                else -> " · your lists 1, 4, 5 only"
+            }, 11)
     Spacer(Modifier.height(6.dp))
 }
 
@@ -654,9 +659,12 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     )
     Spacer(Modifier.height(8.dp))
     Text("Price updates", fontWeight = FontWeight.Medium)
-    Segmented(listOf("30" to "Every 30 sec", "60" to "Every 1 min", "0" to "Every 15 min"), liveSec.toString()) { liveSec = it.toInt() }
+    Segmented(listOf("1" to "1 sec", "30" to "30 sec", "60" to "1 min", "0" to "15 min"), liveSec.toString()) { liveSec = it.toInt() }
     Muted(
-        if (liveSec > 0) "Prices, stops, targets and limit orders are checked every ${if (liveSec == 30) "30 seconds" else "minute"}, " +
+        if (liveSec == 1) "Your open trades and limit orders are checked every second; watchlists, signals and auto trades " +
+            "update every 30 seconds. Runs with the app closed too (a small \"BWS Trader live\" notification stays, 9 AM to " +
+            "11:45 PM on trading days). Uses the most battery and data."
+        else if (liveSec > 0) "Prices, stops, targets and limit orders are checked every ${if (liveSec == 30) "30 seconds" else "minute"}, " +
             "even with the app closed (a small \"BWS Trader live\" notification stays while it runs, 9 AM to 11:45 PM on " +
             "trading days). New signals still come on each finished 15-minute candle. Uses more battery and data."
         else "Updates about every 15 minutes in the background (Android decides the exact time). Lightest on battery.", 12,

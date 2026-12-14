@@ -53,6 +53,7 @@ data class EngineConfig(
     val autoFno: Boolean = true,          // ... for NSE futures and options
     val autoMcx: Boolean = true,          // ... for MCX commodities
     val tradeMarket: Boolean = false,     // auto-trade the whole scanned market, not only your lists 1, 4 and 5
+    val tradeMovers: Boolean = false,     // also auto-trade today's top gainers, losers and most active stocks (list 7)
     val costPct: Double = 0.06,           // shares: round-trip charges % of turnover
     val slippagePct: Double = 0.05,       // shares: per side
     val noNewAfterMin: Int = 14 * 60 + 45,
@@ -84,6 +85,7 @@ data class EngineConfig(
 data class PendingOrder(
     val id: Long, val symbol: String, val spotSide: String, val size: Int, val limit: Double,
     val contract: Contract, val atr: Double, val placedTime: Long, val label: String,
+    val stopLoss: Double = Double.NaN, val target: Double = Double.NaN,   // your own levels (NaN = automatic)
 )
 
 class EngineState(
@@ -170,8 +172,16 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         st: EngineState, sym: String, spotSide: String, spot: Double, atr: Double, now: Long, barTime: Long,
         source: String, size: Int? = null, contract: Contract = Contract(), atLimit: Boolean = false,
         swing: Boolean = false,
+        stopLoss: Double? = null, target: Double? = null,   // your own levels on the share / underlying price (null = automatic)
     ): Boolean {
         lastError = null
+        val longSpot = if (contract.product == "OPT") contract.optType != "PE" else spotSide == "LONG"
+        if (stopLoss != null && (stopLoss <= 0 || (longSpot && stopLoss >= spot) || (!longSpot && stopLoss <= spot))) {
+            lastError = "Stop-loss must be ${if (longSpot) "below" else "above"} the price (${fmt(spot)})"; return false
+        }
+        if (target != null && ((longSpot && target <= spot) || (!longSpot && target >= spot))) {
+            lastError = "Target must be ${if (longSpot) "above" else "below"} the price (${fmt(spot)})"; return false
+        }
         val slipMul = if (atLimit) 0.0 else 1.0   // a limit order fills at its price, no slippage
         val risk = rules.slMult * atr
         val rr = Strategy.rr(cfg.strategy, rules.rr)     // G / H: quick target at half the risk
@@ -219,7 +229,9 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         }
         // In swing mode every share position (signal, manual or limit fill) is held overnight on daily candles.
         if ((swing || cfg.swing) && p.product == "EQ") p = p.copy(swing = true)
-        if (Strategy.usesTrailing(cfg.strategy)) {
+        if (stopLoss != null) p = p.copy(sl = r2(stopLoss))
+        if (target != null) p = p.copy(tp = r2(target))
+        if (Strategy.usesTrailing(cfg.strategy) && target == null) {   // your own target replaces the trailing stop
             // No fixed target: a far-away finite level (JSON can't store infinity) and a stop that trails each candle.
             p = p.copy(trailing = true, tp = if (p.spotSide == "LONG") FAR else -FAR)
         }
@@ -233,12 +245,18 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
 
     /** Queue a paper limit order. Returns a message for the user. */
     fun placeLimit(st: EngineState, sym: String, spotSide: String, limit: Double, size: Int, contract: Contract,
-                   atr: Double, now: Long): String {
+                   atr: Double, now: Long, stopLoss: Double? = null, target: Double? = null): String {
         if (sym in st.positions) return "You already hold $sym. Exit it first."
         if (st.pending.any { it.symbol == sym }) return "There's already an open order for $sym. Cancel it first."
         if (limit <= 0 || size < 1) return "Enter a valid price and quantity"
         val label = contractLabel(sym, contract)
-        st.pending.add(PendingOrder(now * 1000 + st.pending.size, sym, spotSide, size, r2(limit), contract, atr, now, label))
+        val longSpot = if (contract.product == "OPT") contract.optType != "PE" else spotSide == "LONG"
+        if (stopLoss != null && ((longSpot && stopLoss >= limit) || (!longSpot && stopLoss <= limit)))
+            return "Stop-loss must be ${if (longSpot) "below" else "above"} your limit price (${fmt(limit)})"
+        if (target != null && ((longSpot && target <= limit) || (!longSpot && target >= limit)))
+            return "Target must be ${if (longSpot) "above" else "below"} your limit price (${fmt(limit)})"
+        st.pending.add(PendingOrder(now * 1000 + st.pending.size, sym, spotSide, size, r2(limit), contract, atr, now, label,
+            stopLoss ?: Double.NaN, target ?: Double.NaN))
         val verb = if (contract.product == "OPT" || spotSide == "LONG") "BUY" else "SELL"
         return "$verb $label limit placed at ${fmt(limit)} (on the ${if (contract.product == "EQ") "share" else "underlying"} price). " +
             "It fills only if the price reaches it today."
@@ -256,7 +274,8 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             if (!hit) continue
             st.pending.remove(o)
             if (o.symbol in st.positions) continue
-            val ok = open(st, o.symbol, o.spotSide, o.limit, o.atr, now, barTime(o.symbol), "limit", o.size, o.contract, atLimit = true)
+            val ok = open(st, o.symbol, o.spotSide, o.limit, o.atr, now, barTime(o.symbol), "limit", o.size, o.contract, atLimit = true,
+                stopLoss = o.stopLoss.takeIf { !it.isNaN() }, target = o.target.takeIf { !it.isNaN() })
             if (!ok) messages.add("Limit order for ${o.label} not filled: ${lastError ?: "rejected"}")
         }
     }
@@ -287,7 +306,9 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             else -> {
                 val slip = spot * cfg.slippagePct / 100
                 exit = r2(if (p.side == "LONG") spot - slip else spot + slip)
-                costs = r2((p.entry + exit) * p.qty * (if (p.swing) cfg.swingCostPct else cfg.costPct) / 200)
+                // Delivery charges only if the shares were held overnight; sold the same day = intraday charges (as at brokers).
+                val heldOvernight = p.swing && localDate(now, zone) != localDate(p.entryTime, zone)
+                costs = r2((p.entry + exit) * p.qty * (if (heldOvernight) cfg.swingCostPct else cfg.costPct) / 200)
             }
         }
         val gross = if (p.side == "LONG") (exit - p.entry) * p.qty else (p.entry - exit) * p.qty

@@ -46,18 +46,24 @@ class LiveService : Service() {
         else startForeground(NOTE_ID, n)
         if (loop == null) loop = scope.launch {
             val ctx = this@LiveService
+            var lastFull = 0L
             while (isActive) {
                 val sec = Store.liveSec(ctx)
                 if (sec <= 0) break
                 val now = Instant.now().epochSecond
                 val mod = minuteOfDay(now)
                 if (Market.isTradingDay(now) && mod >= 9 * 60 && mod <= 23 * 60 + 45) {
-                    if (Store.config(ctx).tradeMarket) runCatching { AutoLists.scanIfDue(ctx) }
-                    runCatching { Runner.runCycle(ctx) }
+                    if (sec < 30 && now - lastFull < 30) {
+                        runCatching { Runner.fastTick(ctx) }          // 1-second mode: quick price + stop check
+                    } else {
+                        if (Store.needsScan(ctx)) runCatching { AutoLists.scanIfDue(ctx) }
+                        runCatching { Runner.runCycle(ctx) }
+                        lastFull = now
+                    }
                 }
-                // Next run a few seconds after the next 30 s / 60 s mark (candles close on the minute).
+                // 30 s / 60 s: run a few seconds after the mark (candles close on the minute). 1 s: every second.
                 val ms = sec * 1000L
-                delay(ms - System.currentTimeMillis() % ms + 3_000)
+                delay(ms - System.currentTimeMillis() % ms + if (sec >= 30) 3_000 else 0)
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -95,7 +101,7 @@ class LiveService : Service() {
             return NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("BWS Trader live")
-                .setContentText("Paper trading · updating every ${if (sec == 30) "30 seconds" else "minute"}")
+                .setContentText("Paper trading · updating every ${when (sec) { 1 -> "second"; 30 -> "30 seconds"; else -> "minute" }}")
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setContentIntent(pi)

@@ -80,7 +80,7 @@ fun StockScreen(
     snack: SnackbarHostState, initialProduct: String? = null,
     suggestedSize: (spotSide: String, product: String) -> Int,
     contractFor: (spotSide: String, product: String, spot: Double) -> Pair<Contract?, String?>,
-    onBack: () -> Unit, onOrder: (spotSide: String, size: Int, product: String, limit: Double?) -> Unit,
+    onBack: () -> Unit, onOrder: (spotSide: String, size: Int, product: String, limit: Double?, stopLoss: Double?, target: Double?) -> Unit,
     onExit: () -> Unit, inWatch: Boolean, onToggleWatch: () -> Unit,
     onCalibrate: (mcxPrice: Double, estimate: Double) -> String = { _, _ -> "" },
     calTick: Int = 0,
@@ -362,6 +362,22 @@ fun StockScreen(
         var useLimit by remember(side, product) { mutableStateOf(true) }
         var limitText by remember(side, product) { mutableStateOf(suggested?.let { "%.2f".format(it) } ?: "") }
         val limitVal = limitText.toDoubleOrNull()
+        // Your own stop-loss and target (on the share / underlying price). Pre-filled with the app's suggestion;
+        // clear the target to use the strategy's own (trailing stop with D / E / F).
+        val longSpot = side == "LONG"   // BUY / CE = price going up; SELL / PE = price going down
+        val refPrice = suggested ?: price
+        var slOn by remember(side, product) { mutableStateOf(true) }
+        var slText by remember(side, product) {
+            mutableStateOf(refPrice?.takeIf { atrNow > 0 }?.let { "%.2f".format(if (longSpot) it - 1.5 * atrNow else it + 1.5 * atrNow) } ?: "")
+        }
+        var tpText by remember(side, product) {
+            mutableStateOf(refPrice?.takeIf { atrNow > 0 }?.let { "%.2f".format(if (longSpot) it + 3.0 * atrNow else it - 3.0 * atrNow) } ?: "")
+        }
+        val slVal = slText.toDoubleOrNull()
+        val tpVal = tpText.toDoubleOrNull()
+        val entryRef = if (useLimit) limitVal else price
+        val slError = slOn && (slVal == null || entryRef == null || (longSpot && slVal >= entryRef) || (!longSpot && slVal <= entryRef))
+        val tpError = slOn && tpText.isNotBlank() && (tpVal == null || entryRef == null || (longSpot && tpVal <= entryRef) || (!longSpot && tpVal >= entryRef))
         val lot = contract?.lotSize ?: 1
         val unitPrice = when {
             contract == null || price == null -> null
@@ -409,6 +425,37 @@ fun StockScreen(
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Set my own stop-loss / target", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                androidx.compose.material3.Switch(checked = slOn, onCheckedChange = { slOn = it })
+                            }
+                            if (slOn) {
+                                val on = if (contract.product == "EQ") "" else " (on ${if (isIndex) "index" else if (commodity != null) "MCX" else "stock"} price)"
+                                OutlinedTextField(
+                                    value = slText, onValueChange = { v -> slText = v.filter { it.isDigit() || it == '.' } },
+                                    label = { Text("Stop-loss$on") }, singleLine = true, isError = slError,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                                OutlinedTextField(
+                                    value = tpText, onValueChange = { v -> tpText = v.filter { it.isDigit() || it == '.' } },
+                                    label = { Text("Target$on (optional)") }, singleLine = true, isError = tpError,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                                val risk = if (slVal != null && entryRef != null) kotlin.math.abs(entryRef - slVal) else null
+                                val reward = if (tpVal != null && entryRef != null) kotlin.math.abs(tpVal - entryRef) else null
+                                Muted(
+                                    when {
+                                        slError -> "Stop-loss must be ${if (longSpot) "below" else "above"} the ${if (useLimit) "limit" else "current"} price."
+                                        tpError -> "Target must be ${if (longSpot) "above" else "below"} the ${if (useLimit) "limit" else "current"} price."
+                                        else -> "Risk ${money(risk)} per ${if (contract.product == "EQ") "share" else "unit"}" +
+                                            (if (reward != null && risk != null && risk > 0) " · reward ${money(reward)} · ${"%.1f".format(reward / risk)} : 1" else "") +
+                                            (if (tpText.isBlank()) " · no target: the strategy's exit is used" else "")
+                                    }, 11,
+                                )
+                            } else {
+                                Muted("Automatic: stop-loss 1.5× ATR, target 2× risk (or the strategy's trailing stop).", 11)
+                            }
+                            Spacer(Modifier.height(8.dp))
                             val qty = (size ?: 0) * (if (contract.product == "EQ") 1 else lot)
                             val value = (unitPrice ?: 0.0) * qty
                             when (contract.product) {
@@ -432,8 +479,10 @@ fun StockScreen(
             confirmButton = {
                 TextButton(onClick = {
                     if (closing) { onExit(); orderSide = null }
-                    else if (contract != null && size != null && size >= 1 && (!useLimit || (limitVal != null && limitVal > 0))) {
-                        onOrder(side, size, product, if (useLimit) limitVal else null); orderSide = null
+                    else if (contract != null && size != null && size >= 1 && (!useLimit || (limitVal != null && limitVal > 0)) &&
+                        !slError && !tpError) {
+                        onOrder(side, size, product, if (useLimit) limitVal else null,
+                            if (slOn) slVal else null, if (slOn && tpText.isNotBlank()) tpVal else null); orderSide = null
                     }
                     else if (contract == null) orderSide = null
                 }) {

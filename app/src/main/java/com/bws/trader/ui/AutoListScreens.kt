@@ -23,6 +23,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -42,6 +44,7 @@ val LIST_NAMES = linkedMapOf(
     4 to "4 · List 4",
     5 to "5 · List 5",
     6 to "6 · Commodities ⚡",
+    7 to "7 · Top movers",
 )
 
 @Composable
@@ -52,7 +55,7 @@ fun ListSelector(selected: Int, onSelect: (Int) -> Unit) {
     ) {
         LIST_NAMES.forEach { (idx, name) ->
             val on = idx == selected
-            val auto = idx == 2 || idx == 3 || idx == 6
+            val auto = idx == 2 || idx == 3 || idx == 7
             Box(
                 Modifier
                     .border(1.dp, if (on) Accent else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
@@ -164,6 +167,49 @@ fun CommodityScreen(signals: List<SignalRow>, ltp: Map<String, Double>, onOpen: 
                     Column(horizontalAlignment = Alignment.End) {
                         Text(if (price == null) "--" else "₹ " + money(price), fontSize = 15.sp, color = pnlColor(pct))
                         Muted("${c.unit} · ${signed(pct)}%", 11)
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+/** List 7: today's top gainers, top losers and most active stocks (highest value bought and sold). */
+@Composable
+fun MoversScreen(m: com.bws.trader.core.MoversResult?, ltp: Map<String, Double>, scanning: Boolean,
+                 onOpen: (String) -> Unit, onScanNow: () -> Unit) {
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("G") }
+    Column {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Segmented(listOf("G" to "Top gainers", "L" to "Top losers", "A" to "Most active"), tab) { tab = it }
+            Spacer(Modifier.height(6.dp))
+            Muted(
+                (if (m == null) "Not scanned yet. " else "Updated ${hhmm(m.time)} from the 15-min scan (Nifty list + all F&O). ") +
+                    "Most active = highest value bought and sold today. Tap \"Top movers\" at the top to auto-trade these.", 11,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onScanNow, enabled = !scanning) { Text(if (scanning) "Scanning…" else "Scan now") }
+                if (scanning) { Spacer(Modifier.size(8.dp)); CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+            }
+        }
+        HorizontalDivider()
+        val list = when (tab) { "L" -> m?.losers; "A" -> m?.active; else -> m?.gainers }.orEmpty()
+        if (list.isEmpty()) EmptyState("No data yet. The list fills after the first 15-minute candle (around 9:30 AM).")
+        LazyColumn {
+            items(list, key = { it.symbol }) { r ->
+                val price = ltp[r.symbol] ?: r.last
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(r.symbol) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(r.symbol, fontSize = 15.sp)
+                        Muted("Traded today ₹ ${"%.1f".format(r.turnover / 1e7)} Cr", 11)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(money(price), fontSize = 15.sp, color = pnlColor(r.pct))
+                        Muted("${signed(r.pct)}%", 11)
                     }
                 }
                 HorizontalDivider()
