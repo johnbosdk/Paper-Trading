@@ -243,6 +243,29 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
         return true
     }
 
+    /**
+     * Change the stop-loss and/or target of an open position. Levels are on the share or underlying price and are
+     * checked against the price now, as when the order is placed. Null keeps the current level. A target turns off
+     * a trailing stop, as it does when the order is placed.
+     */
+    fun setStops(st: EngineState, sym: String, spot: Double, stopLoss: Double?, target: Double?): Boolean {
+        lastError = null
+        val p = st.positions[sym] ?: run { lastError = "No open position in $sym"; return false }
+        val longSpot = p.spotSide == "LONG"
+        if (stopLoss != null && (stopLoss <= 0 || (longSpot && stopLoss >= spot) || (!longSpot && stopLoss <= spot))) {
+            lastError = "Stop-loss must be ${if (longSpot) "below" else "above"} the price (${fmt(spot)})"; return false
+        }
+        if (target != null && ((longSpot && target <= spot) || (!longSpot && target >= spot))) {
+            lastError = "Target must be ${if (longSpot) "above" else "below"} the price (${fmt(spot)})"; return false
+        }
+        var q = p
+        if (stopLoss != null) q = q.copy(sl = r2(stopLoss))
+        if (target != null) q = q.copy(tp = r2(target), trailing = false)
+        st.positions[sym] = q
+        messages.add("Stops for ${q.label}: SL ${fmt(q.sl)}  " + if (q.trailing) "trailing stop" else "TGT ${fmt(q.tp)}")
+        return true
+    }
+
     /** Queue a paper limit order. Returns a message for the user. */
     fun placeLimit(st: EngineState, sym: String, spotSide: String, limit: Double, size: Int, contract: Contract,
                    atr: Double, now: Long, stopLoss: Double? = null, target: Double? = null): String {

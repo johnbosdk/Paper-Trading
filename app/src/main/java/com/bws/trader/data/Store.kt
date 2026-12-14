@@ -104,6 +104,26 @@ object Store {
     fun setUpstoxAnalytics(ctx: Context, token: String) {
         p(ctx).edit().putString("upstoxAnalytics", token).apply()
     }
+
+    /** Fyers backup prices: your own Fyers app (ID, secret, redirect URL) and today's login. */
+    fun fyersAppId(ctx: Context) = p(ctx).getString("fyersAppId", "") ?: ""
+    fun fyersSecret(ctx: Context) = p(ctx).getString("fyersSecret", "") ?: ""
+    fun fyersRedirect(ctx: Context) = p(ctx).getString("fyersRedirect", "https://127.0.0.1") ?: "https://127.0.0.1"
+    fun setFyersApp(ctx: Context, id: String, secret: String, redirect: String) {
+        p(ctx).edit().putString("fyersAppId", id.trim()).putString("fyersSecret", secret.trim())
+            .putString("fyersRedirect", redirect.trim()).apply()
+    }
+    fun fyersToken(ctx: Context) = p(ctx).getString("fyersToken", "") ?: ""
+    fun fyersTokenTime(ctx: Context) = p(ctx).getLong("fyersTokenTime", 0L)
+    fun setFyersToken(ctx: Context, token: String, time: Long) {
+        p(ctx).edit().putString("fyersToken", token).putLong("fyersTokenTime", time).apply()
+    }
+    /** Fyers refresh token (about 15 days): renews today's login with your PIN, without the browser login. */
+    fun fyersRefresh(ctx: Context) = p(ctx).getString("fyersRefresh", "") ?: ""
+    fun fyersRefreshTime(ctx: Context) = p(ctx).getLong("fyersRefreshTime", 0L)
+    fun setFyersRefresh(ctx: Context, token: String, time: Long) {
+        p(ctx).edit().putString("fyersRefresh", token).putLong("fyersRefreshTime", time).apply()
+    }
     fun scanUniverse(ctx: Context) = p(ctx).getString("scanUniverse", "NIFTY200") ?: "NIFTY200"
     fun setScan(ctx: Context, on: Boolean, universe: String) =
         p(ctx).edit().putBoolean("scanOn", on).putString("scanUniverse", universe).apply()

@@ -69,6 +69,7 @@ import com.bws.trader.core.SignalRow
 import com.bws.trader.core.localDate
 import com.bws.trader.data.Market
 import com.bws.trader.data.Store
+import com.bws.trader.data.Fyers
 import com.bws.trader.data.Upstox
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -487,7 +488,7 @@ fun OrdersScreen(orders: List<Order>, pending: List<PendingOrder> = emptyList(),
 // ───────── Positions ─────────
 @Composable
 fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Double>, onExit: (String) -> Unit,
-                    onExitAll: () -> Unit = {}) {
+                    onExitAll: () -> Unit = {}, onSetStops: (String, Double?, Double?) -> Unit = { _, _, _ -> }) {
     val now = Instant.now().epochSecond
     val engine = remember(cfg) { PaperEngine(cfg) }
     val today = localDate(now)
@@ -496,6 +497,9 @@ fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Doub
     val unreal = open.sumOf { engine.unrealized(it, ltp[it.symbol], now) }
     val booked = closedToday.sumOf { it.net }
     var confirm by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var slEdit by remember { mutableStateOf("") }
+    var tpEdit by remember { mutableStateOf("") }
 
     LazyColumn {
         item {
@@ -537,6 +541,11 @@ fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Doub
                 Column(horizontalAlignment = Alignment.End) {
                     Text(signed(pnl), color = pnlColor(pnl), fontSize = 15.sp)
                     TextButton(onClick = { confirm = p.symbol }) { Text("Exit", color = Down) }
+                    TextButton(onClick = {
+                        slEdit = "%.2f".format(p.sl)
+                        tpEdit = if (p.trailing || p.tp.isNaN()) "" else "%.2f".format(p.tp)
+                        editing = p.symbol
+                    }) { Text("Stops") }
                 }
             }
             HorizontalDivider()
@@ -560,6 +569,35 @@ fun PositionsScreen(state: EngineState, cfg: EngineConfig, ltp: Map<String, Doub
             text = { Text("Closes ${if (sym == "*ALL*") "every open paper position" else "the paper position"} at the latest price.") },
             confirmButton = { TextButton(onClick = { if (sym == "*ALL*") onExitAll() else onExit(sym); confirm = null }) { Text("Exit", color = Down) } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
+    }
+    editing?.let { sym ->
+        val pos = state.positions[sym]
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("Stops for ${pos?.label ?: sym}") },
+            text = {
+                Column {
+                    Muted("Levels are on the ${if (pos == null || pos.product == "EQ") "share" else "underlying"} price. Leave a box blank to keep its current level.", 12)
+                    OutlinedTextField(
+                        value = slEdit, onValueChange = { v -> slEdit = v.filter { it.isDigit() || it == '.' } },
+                        label = { Text("Stop-loss") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                    OutlinedTextField(
+                        value = tpEdit, onValueChange = { v -> tpEdit = v.filter { it.isDigit() || it == '.' } },
+                        label = { Text("Target") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSetStops(sym, slEdit.toDoubleOrNull(), tpEdit.toDoubleOrNull())
+                    editing = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } },
         )
     }
 }
@@ -656,6 +694,13 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     var upCode by remember { mutableStateOf("") }
     var upMsg by remember { mutableStateOf("") }
     var upBusy by remember { mutableStateOf(false) }
+    var fyKey by remember { mutableStateOf(Store.fyersAppId(ctx)) }
+    var fySecret by remember { mutableStateOf(Store.fyersSecret(ctx)) }
+    var fyRedirect by remember { mutableStateOf(Store.fyersRedirect(ctx)) }
+    var fyCode by remember { mutableStateOf("") }
+    var fyPin by remember { mutableStateOf("") }
+    var fyMsg by remember { mutableStateOf("") }
+    var fyBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -807,6 +852,76 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
         modifier = Modifier.fillMaxWidth(),
     ) { Text("Disconnect Upstox") }
     if (upMsg.isNotEmpty()) Muted(upMsg, 12)
+    Spacer(Modifier.height(12.dp))
+    Text("Fyers live prices (backup)", fontWeight = FontWeight.Medium)
+    Muted("Used only when Upstox can't answer. Same rules: your own Fyers app, prices only, no orders. Fyers logins end at " +
+        "6:30 AM. Each morning, renew with your PIN, or log in again in the browser.", 12)
+    OutlinedTextField(value = fyKey, onValueChange = { fyKey = it }, label = { Text("App ID") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    OutlinedTextField(value = fySecret, onValueChange = { fySecret = it }, label = { Text("App secret") }, singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    OutlinedTextField(value = fyRedirect, onValueChange = { fyRedirect = it }, label = { Text("Redirect URL") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    Muted(Fyers.status(ctx), 12)
+    OutlinedButton(
+        onClick = {
+            Store.setFyersApp(ctx, fyKey, fySecret, fyRedirect)
+            val loginIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(Fyers.loginUrl(ctx)))
+            loginIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            fyMsg = runCatching {
+                ctx.startActivity(loginIntent)
+                "Log in in the browser. The page after login may not load: copy the whole address from the bar and paste it below."
+            }.getOrDefault("Couldn't open a browser on this phone.")
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("1. Open Fyers login") }
+    OutlinedTextField(value = fyCode, onValueChange = { fyCode = it }, label = { Text("2. Paste the code or the whole address") },
+        singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    Button(
+        onClick = {
+            Store.setFyersApp(ctx, fyKey, fySecret, fyRedirect)
+            fyBusy = true
+            scope.launch {
+                val err = withContext(Dispatchers.IO) { Fyers.connect(ctx, fyCode) }
+                fyBusy = false
+                fyMsg = if (err.isEmpty()) "Connected to Fyers." else err
+                if (err.isEmpty()) { fyCode = "" }
+            }
+        },
+        enabled = !fyBusy && fyCode.isNotBlank(),
+        modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = AccentFill),
+    ) { Text(if (fyBusy) "Connecting…" else "2. Connect") }
+    if (Fyers.canRenew(ctx)) {
+        OutlinedTextField(value = fyPin, onValueChange = { fyPin = it.filter { c -> c.isDigit() }.take(6) },
+            label = { Text("Fyers PIN (renews today's login)") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+        Button(
+            onClick = {
+                fyBusy = true
+                scope.launch {
+                    val err = withContext(Dispatchers.IO) { Fyers.renew(ctx, fyPin) }
+                    fyBusy = false
+                    fyMsg = if (err.isEmpty()) "Renewed the Fyers login for today." else err
+                    if (err.isEmpty()) fyPin = ""
+                }
+            },
+            enabled = !fyBusy && fyPin.length >= 4,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentFill),
+        ) { Text("Renew with PIN") }
+    }
+    OutlinedButton(
+        onClick = {
+            Fyers.disconnect(ctx)
+            fyMsg = "Disconnected from Fyers."
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Disconnect Fyers") }
+    if (fyMsg.isNotEmpty()) Muted(fyMsg, 12)
     Spacer(Modifier.height(8.dp))
     Text("Notifications", fontWeight = FontWeight.Medium)
     ToggleRow("New BUY / SELL signals", nSig) { nSig = it }

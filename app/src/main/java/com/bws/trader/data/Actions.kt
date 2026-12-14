@@ -100,6 +100,21 @@ object Actions {
         }
     }
 
+    /** Change an open position's stop-loss and/or target. Null keeps the current level. */
+    fun setStops(ctx: Context, symbol: String, stopLoss: Double?, target: Double?): String {
+        val now = Instant.now().epochSecond
+        synchronized(Store.lock) {
+            val st = Store.state(ctx)
+            val p = st.positions[symbol] ?: return "No open position in $symbol"
+            val engine = PaperEngine(Store.config(ctx))
+            engine.startDay(st, now)
+            val spot = Store.ltp(ctx)[symbol] ?: p.spotEntry
+            if (!engine.setStops(st, symbol, spot, stopLoss, target)) return engine.lastError ?: "Stops not changed"
+            Store.saveState(ctx, st)
+            return engine.messages.lastOrNull() ?: "Stops updated"
+        }
+    }
+
     /** Close every open paper position at the latest price. */
     fun exitAll(ctx: Context): String {
         val now = Instant.now().epochSecond

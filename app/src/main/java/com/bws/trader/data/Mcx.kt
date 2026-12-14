@@ -45,7 +45,8 @@ object Prices {
 
     /** Latest price only (commodities in rupees), for the fast on-screen ticker. */
     fun lastPrice(ctx: Context, symbol: String, nowSec: Long): Double {
-        val c = Commodities.get(symbol) ?: return Upstox.lastPrices(ctx, listOf(symbol))[symbol] ?: Yahoo.lastPrice(symbol)
+        val c = Commodities.get(symbol) ?: return Upstox.lastPrices(ctx, listOf(symbol))[symbol]
+            ?: Fyers.lastPrices(ctx, listOf(symbol))[symbol] ?: Yahoo.lastPrice(symbol)
         val rate = usdInr(ctx, nowSec)
         if (rate.isNaN()) throw IllegalStateException("No USD/INR rate yet")
         return Yahoo.lastPrice(symbol) * Commodities.inrFactor(c, rate, Store.calibration(ctx, c.base))
@@ -53,9 +54,11 @@ object Prices {
 
     /** Latest prices for many symbols in a few requests (commodities in rupees), for the 1-second watchlist ticker. */
     fun lastPrices(ctx: Context, symbols: List<String>, nowSec: Long): Map<String, Double> {
-        // Shares and indices come from Upstox when it's connected; commodities and anything Upstox missed from Yahoo.
+        // Shares and indices come from Upstox when it's connected, then Fyers for what Upstox missed;
+        // commodities and anything neither answered come from Yahoo.
         val upstox = Upstox.lastPrices(ctx, symbols.filterNot { Commodities.isCommodity(it) })
-        val raw = Yahoo.lastPrices(symbols.filter { Commodities.isCommodity(it) || it !in upstox }) + upstox
+        val fyers = Fyers.lastPrices(ctx, symbols.filter { !Commodities.isCommodity(it) && it !in upstox })
+        val raw = Yahoo.lastPrices(symbols.filter { Commodities.isCommodity(it) || (it !in upstox && it !in fyers) }) + upstox + fyers
         val rate = if (symbols.any { Commodities.isCommodity(it) }) runCatching { usdInr(ctx, nowSec) }.getOrDefault(Double.NaN) else Double.NaN
         return raw.mapNotNull { (s, p) ->
             val c = Commodities.get(s) ?: return@mapNotNull s to p

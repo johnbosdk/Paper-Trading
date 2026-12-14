@@ -343,7 +343,8 @@ fun TraderApp() {
                         })
                     2 -> OrdersScreen(state.orders, state.pending, onCancel = { id -> say(Actions.cancelOrder(ctx, id)); tick++ })
                     3 -> PositionsScreen(state, cfg, ltp, onExit = { s -> say(Actions.exit(ctx, s)); tick++ },
-                        onExitAll = { say(Actions.exitAll(ctx)); tick++ })
+                        onExitAll = { say(Actions.exitAll(ctx)); tick++ },
+                        onSetStops = { s, sl, tp -> say(Actions.setStops(ctx, s, sl, tp)); tick++ })
                     else -> AccountScreen(ctx, state, cfg, ltp,
                         onReset = { Store.resetAccount(ctx); tick++; say("Paper account reset") },
                         onSaved = { tick++; say("Settings saved") })
