@@ -43,6 +43,14 @@ object Prices {
         return Quote(symbol, usd.ltp * f, Commodities.toInr(usd.candles, f))
     }
 
+    /** Latest price only (commodities in rupees), for the fast on-screen ticker. */
+    fun lastPrice(ctx: Context, symbol: String, nowSec: Long): Double {
+        val c = Commodities.get(symbol) ?: return Yahoo.lastPrice(symbol)
+        val rate = usdInr(ctx, nowSec)
+        if (rate.isNaN()) throw IllegalStateException("No USD/INR rate yet")
+        return Yahoo.lastPrice(symbol) * Commodities.inrFactor(c, rate, Store.calibration(ctx, c.base))
+    }
+
     /** Chart candles of any timeframe; commodities converted to rupees like [quote]. */
     fun candles(ctx: Context, symbol: String, nowSec: Long, minutes: Int): List<com.bws.trader.core.Candle> {
         val c = Commodities.get(symbol) ?: return Yahoo.candles(symbol, nowSec, minutes)

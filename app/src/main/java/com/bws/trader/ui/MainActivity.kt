@@ -51,6 +51,9 @@ import com.bws.trader.data.Runner
 import com.bws.trader.data.Store
 import com.bws.trader.data.TradeWorker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -157,7 +160,28 @@ fun TraderApp() {
     }
 
     val signals = remember(tick) { Store.signals(ctx) }
-    val ltp = remember(tick) { Store.ltp(ctx) }
+    // Fast on-screen prices: every 2 seconds for the stock you have open and your open positions
+    // (screen only; stops and trades still use the 30 / 60 s updates). Paused when the app isn't visible.
+    var fast by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                val t = Instant.now().epochSecond
+                val syms = (listOfNotNull(openStock) + synchronized(Store.lock) { Store.state(ctx).positions.keys }).distinct().take(20)
+                    .filter { if (com.bws.trader.core.Commodities.isCommodity(it)) Market.isCommodityOpen(t) else Market.isOpen(t) }
+                if (syms.isNotEmpty()) {
+                    val got = withContext(Dispatchers.IO) {
+                        syms.map { s -> async { s to runCatching { com.bws.trader.data.Prices.lastPrice(ctx, s, t) }.getOrNull() } }
+                            .awaitAll().mapNotNull { (s, p) -> p?.takeIf { !it.isNaN() && it > 0 }?.let { s to it } }.toMap()
+                    }
+                    fast = got   // only the symbols being watched right now
+                }
+                delay(2_000)
+            }
+        }
+    }
+    val ltp = remember(tick, fast) { Store.ltp(ctx) + fast }
     val state = remember(tick) { synchronized(Store.lock) { Store.state(ctx) } }
     val cfg = remember(tick) { Store.config(ctx) }
     val manualIdx = if (listIdx in Store.MANUAL_LISTS) listIdx else 1

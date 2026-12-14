@@ -64,6 +64,23 @@ object Yahoo {
         return q
     }
 
+    /** Just the latest price (a ~1 KB request), for the fast on-screen price ticker. */
+    fun lastPrice(symbol: String): Double = firstWorking(symbol) { t ->
+        val enc = URLEncoder.encode(t, "UTF-8")
+        val conn = URL("https://query1.finance.yahoo.com/v8/finance/chart/$enc?range=1d&interval=1d").openConnection() as HttpURLConnection
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 5_000
+        try {
+            if (conn.responseCode != 200) throw IOException("HTTP ${conn.responseCode} for $symbol")
+            val meta = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                .getJSONObject("chart").getJSONArray("result").getJSONObject(0).getJSONObject("meta")
+            meta.getDouble("regularMarketPrice")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Saved 15-minute history per symbol (raw Yahoo prices), for the fast path above. */
     private val hist = java.util.concurrent.ConcurrentHashMap<String, List<Candle>>()
 
