@@ -19,18 +19,47 @@ object Yahoo {
     private const val BAR_SEC = 15 * 60
 
     /** Yahoo ticker for an NSE symbol. Only NIFTY and BANKNIFTY index prices are available from Yahoo. */
-    fun ticker(symbol: String) = when (symbol) {
-        in com.bws.trader.core.Commodities.ALL.map { it.symbol } -> com.bws.trader.core.Commodities.get(symbol)!!.yahoo
-        "USDINR" -> "INR=X"
-        "NIFTY" -> "^NSEI"
-        "BANKNIFTY" -> "^NSEBANK"
-        else -> "$symbol.NS"
+    fun ticker(symbol: String) = tickers(symbol).first()
+
+    /** Yahoo tickers to try, in order (some NSE indices are listed under more than one name). */
+    fun tickers(symbol: String): List<String> = when (symbol) {
+        in com.bws.trader.core.Commodities.ALL.map { it.symbol } -> listOf(com.bws.trader.core.Commodities.get(symbol)!!.yahoo)
+        "USDINR" -> listOf("INR=X")
+        "NIFTY" -> listOf("^NSEI")
+        "BANKNIFTY" -> listOf("^NSEBANK")
+        "FINNIFTY" -> listOf("NIFTY_FIN_SERVICE.NS", "^CNXFIN")
+        "MIDCPNIFTY" -> listOf("NIFTY_MID_SELECT.NS", "^NSEMDCP50")
+        "NIFTYNXT50" -> listOf("^NSMIDCP", "NIFTY_NEXT_50.NS")
+        "NIFTYFPI" -> listOf("NIFTY_INDIA_FPI_150.NS", "NIFTY_FPI_150.NS")
+        else -> listOf("$symbol.NS")
+    }
+
+    /** Try each Yahoo ticker for the symbol until one answers. */
+    private fun <T> firstWorking(symbol: String, f: (String) -> T): T {
+        var last: Exception? = null
+        for (t in tickers(symbol)) {
+            try { return f(t) } catch (e: Exception) { last = e }
+        }
+        throw last ?: IOException("No data for $symbol")
     }
 
     /** 20 days of 15-min candles (~13 sessions, 300+ candles): enough for the 200-EMA and light on data. */
-    fun quote(symbol: String, nowSec: Long, range: String = "20d"): Quote {
-        val enc = URLEncoder.encode(ticker(symbol), "UTF-8")
-        val url = URL("https://query1.finance.yahoo.com/v8/finance/chart/$enc?range=$range&interval=15m&includePrePost=false")
+    fun quote(symbol: String, nowSec: Long, range: String = "20d"): Quote =
+        firstWorking(symbol) { t -> quoteFor(t, symbol, nowSec, range) }
+
+    /** Finished candles of any chart timeframe (1, 2, 3, 5, 10, 15, 30 or 45 minutes) for the chart. */
+    fun candles(symbol: String, nowSec: Long, minutes: Int): List<Candle> {
+        if (minutes == 15) return quote(symbol, nowSec).candles
+        val (interval, range, join) = com.bws.trader.core.Timeframe.source(minutes)
+        val baseSec = (minutes / join) * 60L
+        val base = firstWorking(symbol) { t -> quoteFor(t, symbol, nowSec, range, interval, baseSec) }.candles
+        return if (join == 1) base else com.bws.trader.core.Timeframe.aggregate(base, minutes, nowSec)
+    }
+
+    private fun quoteFor(yTicker: String, symbol: String, nowSec: Long, range: String,
+                         interval: String = "15m", barSec: Long = BAR_SEC.toLong()): Quote {
+        val enc = URLEncoder.encode(yTicker, "UTF-8")
+        val url = URL("https://query1.finance.yahoo.com/v8/finance/chart/$enc?range=$range&interval=$interval&includePrePost=false")
         val conn = url.openConnection() as HttpURLConnection
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
         conn.connectTimeout = 15_000
@@ -52,7 +81,7 @@ object Yahoo {
                 val candle = Candle(t, o.getDouble(i), h.getDouble(i), l.getDouble(i), c.getDouble(i),
                     if (v.isNull(i)) 0.0 else v.getDouble(i))
                 lastClose = candle.close
-                if (t + BAR_SEC <= nowSec) closed.add(candle)
+                if (t + barSec <= nowSec) closed.add(candle)
             }
             val ltp = meta?.optDouble("regularMarketPrice", lastClose) ?: lastClose
             return Quote(symbol, if (ltp.isNaN()) lastClose else ltp, closed, meta?.optDouble("fiftyTwoWeekHigh") ?: Double.NaN)
@@ -62,8 +91,11 @@ object Yahoo {
     }
 
     /** Daily candles of COMPLETED days only (today's unfinished day is dropped), ~2 years. Used by swing mode. */
-    fun daily(symbol: String, nowSec: Long, range: String = "2y"): List<Candle> {
-        val enc = URLEncoder.encode(ticker(symbol), "UTF-8")
+    fun daily(symbol: String, nowSec: Long, range: String = "2y"): List<Candle> =
+        firstWorking(symbol) { t -> dailyFor(t, symbol, nowSec, range) }
+
+    private fun dailyFor(yTicker: String, symbol: String, nowSec: Long, range: String): List<Candle> {
+        val enc = URLEncoder.encode(yTicker, "UTF-8")
         val url = URL("https://query1.finance.yahoo.com/v8/finance/chart/$enc?range=$range&interval=1d&includePrePost=false")
         val conn = url.openConnection() as HttpURLConnection
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")

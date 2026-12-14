@@ -193,7 +193,7 @@ object FnoParser {
     }
 }
 
-private val INDEX_SYMBOLS = setOf("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50")
+private val INDEX_SYMBOLS = setOf("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "NIFTYFPI")
 fun isIndexSymbol(s: String) = s in INDEX_SYMBOLS
 
 /** Picks the contract to trade for a view on a symbol. */

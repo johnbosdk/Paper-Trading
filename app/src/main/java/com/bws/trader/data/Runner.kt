@@ -105,10 +105,14 @@ object Runner {
         val ltp = Store.ltp(ctx) + quotes.mapValues { it.value.ltp }.filterValues { !it.isNaN() }
 
         // Swing mode: daily candles (completed days) downloaded once each trading morning, outside the lock.
+        // Also runs while swing positions are still held after swing mode was turned off, so they keep their
+        // daily SELL exit and trailing stop (no new swing entries then).
+        val swingHeld = synchronized(Store.lock) { Store.state(ctx).positions.values.filter { it.swing }.map { it.symbol } }
         val swingDaily: Map<String, List<Candle>>? = run {
-            if (!Store.config(ctx).swing || !Market.isOpen(now) || Store.lastSwingDay(ctx) == localDate(now).toString()) return@run null
-            val swingSyms = (Store.allManual(ctx).filter { !Commodities.isCommodity(it) && !com.bws.trader.core.isIndexSymbol(it) } +
-                held.filter { !Commodities.isCommodity(it) } + "NIFTY").distinct()
+            val swingOn = Store.config(ctx).swing
+            if (!(swingOn || swingHeld.isNotEmpty()) || !Market.isOpen(now) || Store.lastSwingDay(ctx) == localDate(now).toString()) return@run null
+            val swingSyms = ((if (swingOn) Store.allManual(ctx).filter { !Commodities.isCommodity(it) && !com.bws.trader.core.isIndexSymbol(it) }
+                else emptyList()) + swingHeld + "NIFTY").distinct()
             val daily = ConcurrentHashMap<String, List<Candle>>()
             val dp = Executors.newFixedThreadPool(6)
             try {

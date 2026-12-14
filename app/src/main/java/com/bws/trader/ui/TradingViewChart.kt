@@ -23,16 +23,28 @@ import androidx.compose.ui.viewinterop.AndroidView
  */
 fun tradingViewSymbol(symbol: String, global: Boolean = false): String {
     com.bws.trader.core.Commodities.get(symbol)?.let { return if (global) it.tvGlobal else it.tvMcx }
+    when (symbol) {   // TradingView's own names for the F&O indices
+        "FINNIFTY" -> return "NSE:CNXFINANCE"
+        "MIDCPNIFTY" -> return "NSE:NIFTY_MID_SELECT"
+        "NIFTYNXT50" -> return "NSE:NIFTYJR"
+    }
     return "NSE:" + symbol.replace('&', '_').replace('-', '_')
 }
 
 /** global = for commodities, the COMEX / NYMEX future (no sign-in needed) instead of MCX (TradingView sign-in needed). */
-fun tradingViewUrl(symbol: String, global: Boolean = false) =
-    "https://in.tradingview.com/chart/?symbol=" + Uri.encode(tradingViewSymbol(symbol, global)) + "&interval=15"
+fun tradingViewUrl(symbol: String, global: Boolean = false, interval: Int = 15) =
+    "https://in.tradingview.com/chart/?symbol=" + Uri.encode(tradingViewSymbol(symbol, global)) + "&interval=$interval"
 
 /** Opens the stock in the TradingView app if installed, otherwise in the browser. */
-fun openInTradingView(ctx: Context, symbol: String) {
-    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tradingViewUrl(symbol))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+fun openInTradingView(ctx: Context, symbol: String, global: Boolean = false) {
+    val url = "https://www.tradingview.com/chart/?symbol=" + Uri.encode(tradingViewSymbol(symbol, global))
+    // Prefer the TradingView app (you're signed in there, so MCX charts work); otherwise the browser.
+    val inApp = Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.tradingview.tradingviewapp").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        ctx.startActivity(inApp)
+    } catch (_: Exception) {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 }
 
 /**
@@ -41,7 +53,7 @@ fun openInTradingView(ctx: Context, symbol: String) {
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
-fun TradingViewChart(symbol: String, global: Boolean = false) {
+fun TradingViewChart(symbol: String, global: Boolean = false, interval: Int = 15) {
     AndroidView(
         modifier = Modifier.fillMaxWidth().height(560.dp),
         factory = { c ->
@@ -64,14 +76,14 @@ fun TradingViewChart(symbol: String, global: Boolean = false) {
                 }
                 // Let the chart get pan/zoom gestures instead of the page scrolling.
                 setOnTouchListener { v, _ -> v.parent?.requestDisallowInterceptTouchEvent(true); false }
-                loadUrl(tradingViewUrl(symbol, global))
-                tag = "$symbol|$global"
+                loadUrl(tradingViewUrl(symbol, global, interval))
+                tag = "$symbol|$global|$interval"
             }
         },
         update = { w ->
-            if (w.tag != "$symbol|$global") {
-                w.tag = "$symbol|$global"
-                w.loadUrl(tradingViewUrl(symbol, global))
+            if (w.tag != "$symbol|$global|$interval") {
+                w.tag = "$symbol|$global|$interval"
+                w.loadUrl(tradingViewUrl(symbol, global, interval))
             }
         },
     )

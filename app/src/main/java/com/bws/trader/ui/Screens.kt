@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -146,9 +147,46 @@ fun Header(title: String, status: String, busy: Boolean, onRefresh: () -> Unit) 
         }
         Spacer(Modifier.height(4.dp))
         Chip("PAPER TRADING · VIRTUAL MONEY", Accent)
-        Spacer(Modifier.height(8.dp))
+        AutoTradeBar()
         HorizontalDivider()
     }
+}
+
+/** On/off switch for automatic paper trading, on every tab: master switch plus Stocks / F&O / MCX. */
+@Composable
+fun AutoTradeBar() {
+    val ctx = LocalContext.current
+    var cfg by remember { mutableStateOf(Store.config(ctx)) }
+    fun save(f: (com.bws.trader.core.EngineConfig) -> com.bws.trader.core.EngineConfig) {
+        val n = f(Store.config(ctx))           // start from the saved settings, change only the switch
+        Store.saveConfig(ctx, n)
+        cfg = n
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Auto trading", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.width(6.dp))
+        Switch(checked = cfg.autoTrade, onCheckedChange = { on -> save { it.copy(autoTrade = on) } })
+        Spacer(Modifier.width(8.dp))
+        listOf(
+            Triple("Stocks", cfg.autoStocks) { on: Boolean -> save { it.copy(autoStocks = on) } },
+            Triple("F&O", cfg.autoFno) { on: Boolean -> save { it.copy(autoFno = on) } },
+            Triple("MCX", cfg.autoMcx) { on: Boolean -> save { it.copy(autoMcx = on) } },
+        ).forEach { (label, on, set) ->
+            val active = cfg.autoTrade && on
+            Text(
+                (if (on) "✓ " else "") + label,
+                color = if (active) Up else Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(end = 6.dp)
+                    .background((if (active) Up else Color.Gray).copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                    .clickable { set(!on) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+    }
+    Muted(if (!cfg.autoTrade) "Auto trading OFF: no new automatic trades. Open trades keep their stop, target and square-off."
+        else "Auto trading ON for: " + listOfNotNull("Stocks".takeIf { cfg.autoStocks }, "F&O".takeIf { cfg.autoFno },
+            "MCX".takeIf { cfg.autoMcx }).ifEmpty { listOf("nothing (tap Stocks, F&O or MCX)") }.joinToString(", "), 11)
+    Spacer(Modifier.height(6.dp))
 }
 
 @Composable
@@ -529,7 +567,6 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     var capital by remember(cfg) { mutableStateOf(cfg.capital.toLong().toString()) }
     var risk by remember(cfg) { mutableStateOf(cfg.riskPct.toString()) }
     var maxPos by remember(cfg) { mutableStateOf(cfg.maxPositions.toString()) }
-    var auto by remember(cfg) { mutableStateOf(cfg.autoTrade) }
     var shorts by remember(cfg) { mutableStateOf(cfg.allowShorts) }
     var mode by remember(cfg) { mutableStateOf(cfg.fnoMode) }
     var strategy by remember(cfg) { mutableStateOf(cfg.strategy) }
@@ -550,7 +587,7 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     NumberField("Max open positions", maxPos) { maxPos = it }
     Spacer(Modifier.height(8.dp))
     Text("Trading", fontWeight = FontWeight.Medium)
-    ToggleRow("Auto paper-trade on BUY / SELL signals", auto) { auto = it }
+    Muted("Auto trading on/off (Stocks, F&O, MCX) is the switch at the top of every screen.", 12)
     ToggleRow("Allow short trades (shares and futures)", shorts) { shorts = it }
     ToggleRow("Swing mode for shares (hold for days)", swing) { swing = it }
     Muted("On: shares trade on DAILY candles like the 5-year test. Each morning after 9:15 the app checks yesterday's daily " +
@@ -628,7 +665,7 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
                 else -> null
             }
             if (error == null) {
-                Store.saveConfig(ctx, cfg.copy(capital = c!!, riskPct = r!!, maxPositions = m!!, autoTrade = auto,
+                Store.saveConfig(ctx, Store.config(ctx).copy(capital = c!!, riskPct = r!!, maxPositions = m!!,
                     allowShorts = shorts, fnoMode = mode, futMarginPct = fm!!, optBudgetPct = ob!!, strategy = strategy, swing = swing))
                 Store.setNotify(ctx, nSig, nTrade)
                 if (universe != Store.scanUniverse(ctx)) Store.setLastScanKey(ctx, "")   // rescan with the new list

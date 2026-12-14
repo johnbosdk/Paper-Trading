@@ -27,7 +27,13 @@ object Prices {
 
     /** Price data for any symbol: NSE via Yahoo; MCX converted to estimated rupees. */
     fun quote(ctx: Context, symbol: String, nowSec: Long): Quote {
-        val c = Commodities.get(symbol) ?: return Yahoo.quote(symbol, nowSec)
+        val c = Commodities.get(symbol) ?: return try {
+            Yahoo.quote(symbol, nowSec)
+        } catch (e: Exception) {
+            // Index Yahoo doesn't carry (e.g. NIFTYFPI): live value from NSE, no candle history.
+            if (!com.bws.trader.core.isIndexSymbol(symbol)) throw e
+            Quote(symbol, NseFno.indexValue(symbol) ?: throw e, emptyList())
+        }
         val cached = usdCache[c.yahoo]
         val usd = if (cached != null && nowSec - cached.first < 30) cached.second
         else Yahoo.quote(symbol, nowSec).also { usdCache[c.yahoo] = nowSec to it }
@@ -35,6 +41,14 @@ object Prices {
         if (rate.isNaN()) throw IllegalStateException("No USD/INR rate yet")
         val f = Commodities.inrFactor(c, rate, Store.calibration(ctx, c.base))
         return Quote(symbol, usd.ltp * f, Commodities.toInr(usd.candles, f))
+    }
+
+    /** Chart candles of any timeframe; commodities converted to rupees like [quote]. */
+    fun candles(ctx: Context, symbol: String, nowSec: Long, minutes: Int): List<com.bws.trader.core.Candle> {
+        val c = Commodities.get(symbol) ?: return Yahoo.candles(symbol, nowSec, minutes)
+        val rate = usdInr(ctx, nowSec)
+        if (rate.isNaN()) throw IllegalStateException("No USD/INR rate yet")
+        return Commodities.toInr(Yahoo.candles(symbol, nowSec, minutes), Commodities.inrFactor(c, rate, Store.calibration(ctx, c.base)))
     }
 
     /**

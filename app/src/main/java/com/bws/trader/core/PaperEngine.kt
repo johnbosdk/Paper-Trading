@@ -48,7 +48,10 @@ data class EngineConfig(
     val maxPositions: Int = 5,
     val dailyLossPct: Double = 2.0,
     val allowShorts: Boolean = true,
-    val autoTrade: Boolean = true,
+    val autoTrade: Boolean = true,        // master switch for automatic paper trades
+    val autoStocks: Boolean = true,       // ... for shares (intraday or swing)
+    val autoFno: Boolean = true,          // ... for NSE futures and options
+    val autoMcx: Boolean = true,          // ... for MCX commodities
     val costPct: Double = 0.06,           // shares: round-trip charges % of turnover
     val slippagePct: Double = 0.05,       // shares: per side
     val noNewAfterMin: Int = 14 * 60 + 45,
@@ -351,6 +354,7 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
             if (!canOpen || !(buyEv || sellEv)) continue
             val side = if (buyEv) "LONG" else "SHORT"
             val c = contractFor(sym, side, bar.close, now) ?: continue
+            if (!autoAllowed(sym, c.product)) continue      // the Stocks / F&O / MCX auto switches
             // Shorting shares needs allowShorts; futures shorts too; a bearish option trade is a bought PE (allowed).
             if (side == "SHORT" && c.product != "OPT" && !cfg.allowShorts) continue
             if (!allow(sym, side)) continue                 // strategy filter (trend / strength)
@@ -403,10 +407,18 @@ class PaperEngine(val cfg: EngineConfig, val rules: Rules = Rules(), val zone: Z
                 }
                 continue
             }
-            if (!buyEv || lossHit || !cfg.autoTrade || st.positions.size >= cfg.maxPositions) continue
+            if (!cfg.swing) continue                       // swing mode off: only manage the swing positions still held
+            if (!buyEv || lossHit || !autoAllowed(sym, "EQ") || st.positions.size >= cfg.maxPositions) continue
             if (Strategy.blockReason(cfg.strategy, c, if (sym == "NIFTY") null else bench, "LONG", rules, cfg.swingRsBars, daily = true) != null) continue
             open(st, sym, "LONG", px, atr, now, last.time, "swing signal", null, Contract(), swing = true)
         }
+    }
+
+    /** Whether automatic trading is switched on for this kind of trade. Manual trades are never blocked. */
+    fun autoAllowed(sym: String, product: String) = cfg.autoTrade && when {
+        Commodities.isCommodity(sym) -> cfg.autoMcx
+        product == "EQ" -> cfg.autoStocks
+        else -> cfg.autoFno
     }
 
     /** Square off open positions (only = limit to these symbols, e.g. NSE ones at 3:15 PM, MCX ones at 11:15 PM). */

@@ -127,6 +127,9 @@ object Store {
             maxPositions = s.getInt("maxPositions", d.maxPositions),
             allowShorts = s.getBoolean("allowShorts", d.allowShorts),
             autoTrade = s.getBoolean("autoTrade", d.autoTrade),
+            autoStocks = s.getBoolean("autoStocks", d.autoStocks),
+            autoFno = s.getBoolean("autoFno", d.autoFno),
+            autoMcx = s.getBoolean("autoMcx", d.autoMcx),
             fnoMode = s.getString("fnoMode", d.fnoMode) ?: d.fnoMode,
             futMarginPct = s.getString("futMarginPct", null)?.toDoubleOrNull() ?: d.futMarginPct,
             optBudgetPct = s.getString("optBudgetPct", null)?.toDoubleOrNull() ?: d.optBudgetPct,
@@ -142,6 +145,9 @@ object Store {
             .putInt("maxPositions", c.maxPositions)
             .putBoolean("allowShorts", c.allowShorts)
             .putBoolean("autoTrade", c.autoTrade)
+            .putBoolean("autoStocks", c.autoStocks)
+            .putBoolean("autoFno", c.autoFno)
+            .putBoolean("autoMcx", c.autoMcx)
             .putString("fnoMode", c.fnoMode)
             .putString("futMarginPct", c.futMarginPct.toString())
             .putString("optBudgetPct", c.optBudgetPct.toString())

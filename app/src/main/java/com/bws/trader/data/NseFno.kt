@@ -39,6 +39,37 @@ object NseFno {
         }
     }
 
+    private val INDEX_NAMES = mapOf(
+        "NIFTY" to "NIFTY 50", "BANKNIFTY" to "NIFTY BANK", "FINNIFTY" to "NIFTY FINANCIAL SERVICES",
+        "MIDCPNIFTY" to "NIFTY MIDCAP SELECT", "NIFTYNXT50" to "NIFTY NEXT 50", "NIFTYFPI" to "NIFTY INDIA FPI 150",
+    )
+    @Volatile private var allIdx: Pair<Long, org.json.JSONArray>? = null
+
+    /** Live value of an F&O index from NSE (cached 60 s). Used when Yahoo has no data for that index. */
+    fun indexValue(symbol: String): Double? {
+        val want = INDEX_NAMES[symbol] ?: return null
+        val now = System.currentTimeMillis()
+        val cached = allIdx
+        val arr: org.json.JSONArray
+        if (cached != null && now - cached.first < 60_000) {
+            arr = cached.second
+        } else {
+            if (CookieHandler.getDefault() == null) CookieHandler.setDefault(CookieManager())
+            runCatching { get("https://www.nseindia.com/") }
+            val (code, bytes) = get("https://www.nseindia.com/api/allIndices")
+            if (code != 200) return null
+            arr = org.json.JSONObject(bytes.toString(Charsets.UTF_8)).getJSONArray("data")
+            allIdx = Pair(now, arr)
+        }
+        fun norm(s: String) = s.uppercase().replace(Regex("[^A-Z0-9]"), "")
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val name = norm(o.optString("index"))
+            if (name == norm(want) || (symbol == "NIFTYFPI" && "FPI" in name)) return o.optDouble("last").takeIf { !it.isNaN() }
+        }
+        return null
+    }
+
     /** Returns a message for the user. */
     fun download(ctx: Context): String {
         if (CookieHandler.getDefault() == null) CookieHandler.setDefault(CookieManager())

@@ -2,6 +2,9 @@ package com.bws.trader.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,7 +150,7 @@ fun StockScreen(
                 Column(Modifier.weight(1f)) {
                     Text(commodity?.let { "${it.symbol} · ${it.name}" } ?: symbol, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                     if (commodity != null) Muted("MCX · ${commodity.unit} · lot ${commodity.lotText} · estimated ₹ price", 11)
-                    else Muted("${if (isIndex) "INDEX" else "NSE"}${if (fno != null) " · F&O · lot ${fno.lotSize}" else ""} · 15 min candles", 11)
+                    else Muted("${if (isIndex) "INDEX" else "NSE"}${if (fno != null) " · F&O · lot ${fno.lotSize}" else ""} · signals on 15 min", 11)
                 }
                 TextButton(onClick = onToggleWatch) {
                     if (inWatch) Text("Remove", color = Down) else Text("+ Watchlist", color = Accent)
@@ -164,7 +168,29 @@ fun StockScreen(
                 var chartView by remember(symbol) { mutableStateOf("APP") }
                 Segmented(listOf("APP" to "Signals chart", "TV" to "TradingView"), chartView) { chartView = it }
                 Spacer(Modifier.height(8.dp))
-                val c = candles
+                // Chart timeframe in minutes (the app's signals and auto trades stay on 15-minute candles).
+                var tf by rememberSaveable { mutableStateOf(15) }
+                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    Muted("Min ", 12)
+                    com.bws.trader.core.Timeframe.CHOICES.forEach { m ->
+                        val sel = m == tf
+                        Text(
+                            "$m", fontSize = 13.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                            color = if (sel) Color.White else Accent,
+                            modifier = Modifier.padding(end = 6.dp)
+                                .background(if (sel) Accent else Accent.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                                .clickable { tf = m }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                val tfCandles by produceState<List<Candle>?>(initialValue = null, symbol, tf, calTick) {
+                    value = if (tf == 15) null else withContext(Dispatchers.IO) {
+                        runCatching { Prices.candles(appCtx, symbol, Instant.now().epochSecond, tf) }.getOrNull() ?: emptyList()
+                    }
+                }
+                val c = if (tf == 15) candles else tfCandles
                 if (chartView == "TV") {
                     // Commodities open on the global chart (works without a TradingView account); MCX needs a sign-in.
                     var tvGlobal by remember(symbol) { mutableStateOf(true) }
@@ -174,18 +200,21 @@ fun StockScreen(
                         Spacer(Modifier.height(6.dp))
                         Muted(
                             if (tvGlobal) "${commodity.tvGlobal}: global ${commodity.name.lowercase()} price, the same move the app's ₹ estimate follows."
-                            else "TradingView shows MCX only to signed-in users. If you see NIFTY instead, tap the menu or Sign in on the " +
-                                "page, log in once (a free account works), then switch charts again.", 11,
+                            else "TradingView shows MCX charts only to signed-in users; otherwise it shows NIFTY. This chart is a separate " +
+                                "browser, so sign in here once with email and password (\"Continue with Google\" is blocked by Google inside " +
+                                "apps), then switch charts again. Or tap the button below to open it in the TradingView app, where you're " +
+                                "already signed in.", 11,
                         )
                         Spacer(Modifier.height(6.dp))
                     }
-                    TradingViewChart(symbol, global = tvGlobal)
+                    TradingViewChart(symbol, global = tvGlobal, interval = tf)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Muted("TradingView's own chart. Its Buy/Sell buttons are TradingView's, not this app's: use the app's BUY / SELL " +
                             "below for paper trades. Free accounts see delayed prices with no bid/ask spread.", 11)
                     }
-                    TextButton(onClick = { runCatching { openInTradingView(ctx, symbol) } }) {
-                        Text("Open in TradingView app (add the BWS indicator there)", color = Accent, fontSize = 13.sp)
+                    TextButton(onClick = { runCatching { openInTradingView(ctx, symbol, global = commodity != null && tvGlobal) } }) {
+                        Text(if (commodity != null && !tvGlobal) "Open the MCX chart in the TradingView app"
+                            else "Open in TradingView app (add the BWS indicator there)", color = Accent, fontSize = 13.sp)
                     }
                 } else if (c == null || c.size < 30) {
                     Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
@@ -200,7 +229,7 @@ fun StockScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Chip("▲ BUY", Up); Chip("▼ SELL", Down); Chip("▬ HOLD", Up); Chip("▬ STAY OUT", Down)
                     }
-                    Muted("Last $n candles of 15 min · blue line = 20 EMA", 11)
+                    Muted("Last $n candles of $tf min · blue line = 20 EMA" + (if (tf != 15) " · the Signal below and auto trades use 15 min" else ""), 11)
                 }
                 val action = remember(candles, sig) {
                     candles?.takeIf { it.size > 200 }?.let { Indicators.marks(Indicators.analyze(it).state).action }
