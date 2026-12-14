@@ -69,8 +69,6 @@ import com.bws.trader.core.SignalRow
 import com.bws.trader.core.localDate
 import com.bws.trader.data.Market
 import com.bws.trader.data.Store
-import com.bws.trader.data.Fyers
-import com.bws.trader.data.Upstox
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.Dispatchers
@@ -687,20 +685,6 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     var nSig by remember { mutableStateOf(Store.notifySignals(ctx)) }
     var liveSec by remember { mutableStateOf(Store.liveSec(ctx)) }
     var nTrade by remember { mutableStateOf(Store.notifyTrades(ctx)) }
-    var upKey by remember { mutableStateOf(Store.upstoxKey(ctx)) }
-    var upSecret by remember { mutableStateOf(Store.upstoxSecret(ctx)) }
-    var upRedirect by remember { mutableStateOf(Store.upstoxRedirect(ctx)) }
-    var upAnalytics by remember { mutableStateOf("") }
-    var upCode by remember { mutableStateOf("") }
-    var upMsg by remember { mutableStateOf("") }
-    var upBusy by remember { mutableStateOf(false) }
-    var fyKey by remember { mutableStateOf(Store.fyersAppId(ctx)) }
-    var fySecret by remember { mutableStateOf(Store.fyersSecret(ctx)) }
-    var fyRedirect by remember { mutableStateOf(Store.fyersRedirect(ctx)) }
-    var fyCode by remember { mutableStateOf("") }
-    var fyPin by remember { mutableStateOf("") }
-    var fyMsg by remember { mutableStateOf("") }
-    var fyBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -785,143 +769,7 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
         else "Updates about every 15 minutes in the background (Android decides the exact time). Lightest on battery.", 12,
     )
     Spacer(Modifier.height(8.dp))
-    Text("Upstox live prices", fontWeight = FontWeight.Medium)
-    Muted("Live prices for NSE shares and indices from Upstox. Only prices are read; no orders are placed. Enter the " +
-        "API key and secret of your Upstox app and the redirect URL you registered with it. Yahoo prices are used whenever " +
-        "Upstox can't answer.", 12)
-    OutlinedTextField(value = upKey, onValueChange = { upKey = it }, label = { Text("API key") }, singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    OutlinedTextField(value = upSecret, onValueChange = { upSecret = it }, label = { Text("API secret") }, singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    OutlinedTextField(value = upRedirect, onValueChange = { upRedirect = it }, label = { Text("Redirect URL") }, singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    OutlinedTextField(value = upAnalytics, onValueChange = { upAnalytics = it }, label = { Text("Analytics token (optional, one year)") },
-        singleLine = true, visualTransformation = PasswordVisualTransformation(),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    Muted("Optional, and it replaces the daily login. Create it on Upstox's Developer Apps page (Analytics tab, Generate Token) " +
-        "and paste it here once. It lasts a year and only reads prices; it can't place orders.", 12)
-    OutlinedButton(
-        onClick = {
-            upBusy = true
-            scope.launch {
-                val err = withContext(Dispatchers.IO) { Upstox.saveAnalytics(ctx, upAnalytics) }
-                upBusy = false
-                upMsg = if (err.isEmpty()) "Analytics token saved. Prices now use it." else err
-                if (err.isEmpty()) { upAnalytics = "" }
-            }
-        },
-        enabled = !upBusy && upAnalytics.isNotBlank(),
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("Save analytics token") }
-    Muted(Upstox.status(ctx), 12)
-    OutlinedButton(
-        onClick = {
-            Store.setUpstoxApp(ctx, upKey, upSecret, upRedirect)
-            val loginIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(Upstox.loginUrl(ctx)))
-            loginIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            upMsg = runCatching {
-                ctx.startActivity(loginIntent)
-                "Log in in the browser. The page after login may not load: copy the whole address from the bar and paste it below."
-            }.getOrDefault("Couldn't open a browser on this phone.")
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("1. Open Upstox login") }
-    OutlinedTextField(value = upCode, onValueChange = { upCode = it }, label = { Text("2. Paste the code or the whole address") },
-        singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    Button(
-        onClick = {
-            Store.setUpstoxApp(ctx, upKey, upSecret, upRedirect)
-            upBusy = true
-            scope.launch {
-                val err = withContext(Dispatchers.IO) { Upstox.connect(ctx, upCode) }
-                upBusy = false
-                upMsg = if (err.isEmpty()) "Connected to Upstox." else err
-                if (err.isEmpty()) { upCode = "" }
-            }
-        },
-        enabled = !upBusy && upCode.isNotBlank(),
-        modifier = Modifier.fillMaxWidth(),
-        colors = ButtonDefaults.buttonColors(containerColor = AccentFill),
-    ) { Text(if (upBusy) "Connecting…" else "2. Connect") }
-    OutlinedButton(
-        onClick = {
-            Upstox.disconnect(ctx)
-            upMsg = "Disconnected. Prices come from Yahoo."
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("Disconnect Upstox") }
-    if (upMsg.isNotEmpty()) Muted(upMsg, 12)
-    Spacer(Modifier.height(12.dp))
-    Text("Fyers live prices (backup)", fontWeight = FontWeight.Medium)
-    Muted("Used only when Upstox can't answer. Same rules: your own Fyers app, prices only, no orders. Fyers logins end at " +
-        "6:30 AM. Each morning, renew with your PIN, or log in again in the browser.", 12)
-    OutlinedTextField(value = fyKey, onValueChange = { fyKey = it }, label = { Text("App ID") }, singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    OutlinedTextField(value = fySecret, onValueChange = { fySecret = it }, label = { Text("App secret") }, singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    OutlinedTextField(value = fyRedirect, onValueChange = { fyRedirect = it }, label = { Text("Redirect URL") }, singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    Muted(Fyers.status(ctx), 12)
-    OutlinedButton(
-        onClick = {
-            Store.setFyersApp(ctx, fyKey, fySecret, fyRedirect)
-            val loginIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(Fyers.loginUrl(ctx)))
-            loginIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            fyMsg = runCatching {
-                ctx.startActivity(loginIntent)
-                "Log in in the browser. The page after login may not load: copy the whole address from the bar and paste it below."
-            }.getOrDefault("Couldn't open a browser on this phone.")
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("1. Open Fyers login") }
-    OutlinedTextField(value = fyCode, onValueChange = { fyCode = it }, label = { Text("2. Paste the code or the whole address") },
-        singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-    Button(
-        onClick = {
-            Store.setFyersApp(ctx, fyKey, fySecret, fyRedirect)
-            fyBusy = true
-            scope.launch {
-                val err = withContext(Dispatchers.IO) { Fyers.connect(ctx, fyCode) }
-                fyBusy = false
-                fyMsg = if (err.isEmpty()) "Connected to Fyers." else err
-                if (err.isEmpty()) { fyCode = "" }
-            }
-        },
-        enabled = !fyBusy && fyCode.isNotBlank(),
-        modifier = Modifier.fillMaxWidth(),
-        colors = ButtonDefaults.buttonColors(containerColor = AccentFill),
-    ) { Text(if (fyBusy) "Connecting…" else "2. Connect") }
-    if (Fyers.canRenew(ctx)) {
-        OutlinedTextField(value = fyPin, onValueChange = { fyPin = it.filter { c -> c.isDigit() }.take(6) },
-            label = { Text("Fyers PIN (renews today's login)") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-        Button(
-            onClick = {
-                fyBusy = true
-                scope.launch {
-                    val err = withContext(Dispatchers.IO) { Fyers.renew(ctx, fyPin) }
-                    fyBusy = false
-                    fyMsg = if (err.isEmpty()) "Renewed the Fyers login for today." else err
-                    if (err.isEmpty()) fyPin = ""
-                }
-            },
-            enabled = !fyBusy && fyPin.length >= 4,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = AccentFill),
-        ) { Text("Renew with PIN") }
-    }
-    OutlinedButton(
-        onClick = {
-            Fyers.disconnect(ctx)
-            fyMsg = "Disconnected from Fyers."
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("Disconnect Fyers") }
-    if (fyMsg.isNotEmpty()) Muted(fyMsg, 12)
+    BrokerSettings()
     Spacer(Modifier.height(8.dp))
     Text("Notifications", fontWeight = FontWeight.Medium)
     ToggleRow("New BUY / SELL signals", nSig) { nSig = it }
