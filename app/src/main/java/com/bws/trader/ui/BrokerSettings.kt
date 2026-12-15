@@ -5,6 +5,7 @@ import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -34,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -56,7 +59,7 @@ private const val FYERS = "Fyers"
 fun BrokerSettings() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var broker by remember { mutableStateOf(UPSTOX) }
+    var broker by remember { mutableStateOf(Store.broker(ctx)) }
     var menuOpen by remember { mutableStateOf(false) }
     val isFyers = broker == FYERS
     var appKey by remember(broker) { mutableStateOf(if (isFyers) Store.fyersAppId(ctx) else Store.upstoxKey(ctx)) }
@@ -76,11 +79,24 @@ fun BrokerSettings() {
     Text("Live prices (brokers)", fontWeight = FontWeight.Medium)
     Muted("Pick a broker, enter its app details, and save. Only prices are read; no orders are placed. Yahoo prices are " +
         "used whenever the broker can't answer.", 12)
-    Box {
-        OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("Broker: $broker") }
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = broker,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Broker") },
+            trailingIcon = { Text(if (menuOpen) "▴" else "▾", fontSize = 16.sp, color = AccentFill) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        // A clear layer over the field, so a tap anywhere on it opens the menu
+        Box(Modifier.matchParentSize().clickable { menuOpen = true })
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text(UPSTOX) }, onClick = { broker = UPSTOX; menuOpen = false; msg = "" })
-            DropdownMenuItem(text = { Text(FYERS) }, onClick = { broker = FYERS; menuOpen = false; msg = "" })
+            BrokerMenuItem(UPSTOX, "Main live prices · API key", selected = !isFyers) {
+                broker = UPSTOX; Store.setBroker(ctx, UPSTOX); menuOpen = false; msg = ""
+            }
+            BrokerMenuItem(FYERS, "Backup live prices · App ID", selected = isFyers) {
+                broker = FYERS; Store.setBroker(ctx, FYERS); menuOpen = false; msg = ""
+            }
         }
     }
     OutlinedTextField(value = appKey, onValueChange = { appKey = it },
@@ -183,6 +199,24 @@ fun BrokerSettings() {
         )
     }
     Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun BrokerMenuItem(name: String, detail: String, selected: Boolean, onPick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            Column {
+                Text(
+                    name,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) AccentFill else MaterialTheme.colorScheme.onSurface,
+                )
+                Muted(detail, 12)
+            }
+        },
+        trailingIcon = { if (selected) Text("✓", color = AccentFill, fontWeight = FontWeight.Bold) },
+        onClick = onPick,
+    )
 }
 
 /**

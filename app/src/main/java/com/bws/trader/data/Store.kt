@@ -106,9 +106,12 @@ object Store {
     }
 
     /** Fyers backup prices: your own Fyers app (ID, secret, redirect URL) and today's login. */
+    /** The broker picked in Settings ("Upstox" or "Fyers"), kept across screens and restarts. */
+    fun broker(ctx: Context) = p(ctx).getString("broker", "Upstox") ?: "Upstox"
+    fun setBroker(ctx: Context, name: String) { p(ctx).edit().putString("broker", name).apply() }
     fun fyersAppId(ctx: Context) = p(ctx).getString("fyersAppId", "") ?: ""
     fun fyersSecret(ctx: Context) = p(ctx).getString("fyersSecret", "") ?: ""
-    fun fyersRedirect(ctx: Context) = p(ctx).getString("fyersRedirect", "https://127.0.0.1") ?: "https://127.0.0.1"
+    fun fyersRedirect(ctx: Context) = p(ctx).getString("fyersRedirect", "")?.takeIf { it.isNotBlank() } ?: "https://127.0.0.1"
     fun setFyersApp(ctx: Context, id: String, secret: String, redirect: String) {
         p(ctx).edit().putString("fyersAppId", id.trim()).putString("fyersSecret", secret.trim())
             .putString("fyersRedirect", redirect.trim()).apply()
