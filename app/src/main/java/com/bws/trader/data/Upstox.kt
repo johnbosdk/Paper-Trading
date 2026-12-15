@@ -36,6 +36,7 @@ object Upstox {
     private const val MAX_PER_MINUTE = 400        // our own cap, below Upstox's 500 requests a minute
     private const val MAX_PER_HALF_HOUR = 1800    // our own cap, below Upstox's 2,000 requests per 30 minutes
     private const val FRESH_MS = 900L            // a price this young is reused, so two screens share one request
+    private const val KEEP_MS = 30_000L          // when a request is skipped or fails, a price this old is still shown
     private const val MAP_MAX_AGE_MS = 20 * 3_600_000L
     private const val RETRY_MAP_MS = 600_000L     // after a failed share-list download, wait 10 minutes
     private const val IST_OFFSET_MS = 19_800_000L
@@ -88,9 +89,9 @@ object Upstox {
     /** One line for the Settings screen. */
     fun status(ctx: Context): String {
         val state = when {
-            Store.upstoxAnalytics(ctx).isNotBlank() -> "Connected with your analytics token (valid one year). No daily login."
+            Store.upstoxAnalytics(ctx).isNotBlank() -> "Connected with your analytics token (valid one year). No daily login. Every stock in your lists updates about every second."
             Store.upstoxToken(ctx).isBlank() -> "Not connected. Prices come from Yahoo."
-            connected(ctx) -> "Connected. Upstox prices are on until ${istTime(tokenEnd(Store.upstoxTokenTime(ctx)))}."
+            connected(ctx) -> "Connected. Every stock in your lists updates about every second. Upstox prices are on until ${istTime(tokenEnd(Store.upstoxTokenTime(ctx)))}."
             else -> "Login ended. Log in again for Upstox prices (Yahoo is used meanwhile)."
         }
         return if (lastError.isEmpty()) state else "$state Last error: $lastError"
@@ -174,6 +175,12 @@ object Upstox {
                 out[sym] = price
                 prices[sym] = now to price
             }
+        }
+        // Shares skipped by the request limit, or left out by a failed request, keep their last Upstox price briefly,
+        // instead of dropping to Yahoo's delayed prices for a moment.
+        for (sym in wanted.values) {
+            if (sym in out) continue
+            prices[sym]?.takeIf { now - it.first < KEEP_MS }?.let { out[sym] = it.second }
         }
         return out
     }

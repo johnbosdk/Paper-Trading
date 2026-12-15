@@ -337,6 +337,16 @@ object AutoLists {
                 }
                 candles.forEach { (s, c) -> if (c.size > 200) Runner.candleCache[s] = c }
 
+                // The candle that closed at this slot's start should be in the data now. If the data source hasn't
+                // published it yet, this scan gets one retry at the next check, instead of waiting for the next slot.
+                val mod = minuteOfDay(now)
+                val inSlot = Market.isTradingDay(now) && mod >= Market.OPEN + 15 && mod < Market.CLOSE
+                val slotStart = localDate(now).atStartOfDay(IST).toEpochSecond() +
+                    (Market.OPEN + ((mod - Market.OPEN) / 15) * 15).toLong() * 60
+                val newest = candles.values.maxOfOrNull { cs -> cs.lastOrNull()?.time ?: 0L } ?: 0L
+                val missing = inSlot && newest < slotStart - 900
+                val retried = Store.lastScanKey(ctx) == "$key-retry"
+
                 val today = localDate(now)
                 val stockSet = stockUniverse.toSet()
                 val stocks = mutableListOf<ScanHit>()
@@ -368,7 +378,8 @@ object AutoLists {
                 Store.saveScanResult(ctx, Store.ScanResult(now, candles.size,
                     if (indexSyms.isEmpty()) "your lists + F&O" else "$universeName + F&O",
                     stocks.sortedWith(order), options.sortedWith(order)))
-                Store.setLastScanKey(ctx, key)
+                // Missing the newest candle: leave one retry open, so the next check scans again.
+                Store.setLastScanKey(ctx, if (missing && !retried) "$key-retry" else key)
                 return "Scanned ${candles.size} stocks: ${stocks.size} stock BUYs, ${options.size} F&O BUYs"
             } finally {
                 scanning = false

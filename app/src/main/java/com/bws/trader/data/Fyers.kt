@@ -26,6 +26,7 @@ object Fyers {
     private const val GAP_MS = 5_000L         // at least 5 s between requests, so the app stays well under 50 a minute
     private const val DAY_CAP = 4_000         // Standard allows 5,000 data requests a day; keep a margin
     private const val FRESH_MS = 5_500L       // a price this young is reused: longer than the gap, so Yahoo isn't used between requests
+    private const val KEEP_MS = 30_000L       // when a request is skipped or fails, a price this old is still shown
     private const val IST_OFFSET_MS = 19_800_000L
     private const val DAY_MS = 86_400_000L
     private const val SIX_THIRTY_MS = 23_400_000L   // 6:30 AM, as an offset from Indian midnight
@@ -66,7 +67,7 @@ object Fyers {
     /** One line for the Settings screen. */
     fun status(ctx: Context): String {
         val state = when {
-            connected(ctx) -> "Connected. Fyers fills in when Upstox can't answer, until ${istTime(tokenEnd(Store.fyersTokenTime(ctx)))}."
+            connected(ctx) -> "Connected. Fyers updates up to 50 stocks about every 6 seconds: Fyers allows 5,000 data requests a day, so it can't match Upstox's speed. Fyers fills in when Upstox can't answer, until ${istTime(tokenEnd(Store.fyersTokenTime(ctx)))}."
             canRenew(ctx) -> "Login ended. Enter your Fyers PIN to renew it for today, or log in again in the browser."
             Store.fyersToken(ctx).isBlank() -> "Not connected. Prices come from Upstox, then Yahoo."
             else -> "Login ended. Log in again for Fyers prices."
@@ -193,6 +194,12 @@ object Fyers {
                 out[app] = lp
                 prices[app] = now to lp
             }
+        }
+        // Shares skipped by the 5-second gap, or left out by a failed request, keep their last Fyers price briefly,
+        // instead of dropping to Yahoo's delayed 5-minute prices between two Fyers requests.
+        for (app in want.values) {
+            if (app in out) continue
+            prices[app]?.takeIf { now - it.first < KEEP_MS }?.let { out[app] = it.second }
         }
         if (ok) lastError = ""
         return out

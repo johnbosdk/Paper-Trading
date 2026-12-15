@@ -91,7 +91,7 @@ fun AutoListScreen(
                     when {
                         scanning -> "Scanning now…"
                         result == null -> if (scanOn) "First scan starts after the next refresh" else "Scanner is off (Account > Settings)"
-                        else -> "Updated ${hhmm(result.time)} · ${result.scanned} scanned · ${result.universe} · updates every 15 min"
+                        else -> "Updated ${hhmm(result.time)} · ${result.scanned} scanned · ${result.universe} · new signals after each 15-min candle"
                     }, 11,
                 )
             }

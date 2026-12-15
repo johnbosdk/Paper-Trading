@@ -789,7 +789,7 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     NumberField("Max option premium per trade (% of capital)", optBudget) { optBudget = it }
     Spacer(Modifier.height(8.dp))
     Text("Automatic lists 2 and 3", fontWeight = FontWeight.Medium)
-    ToggleRow("Scan for BUY signals every 15 minutes", scanOn) { scanOn = it }
+    ToggleRow("Scan for BUY signals after each 15-minute candle", scanOn) { scanOn = it }
     Muted("List 2 scans this index; list 3 scans all F&O stocks + NIFTY and BANKNIFTY. With \"Whole market\" on (top of the " +
         "screen), the app auto-trades every stock this scan covers, plus all MCX commodities. Nifty 500 = the widest choice.", 12)
     Spacer(Modifier.height(6.dp))
@@ -811,7 +811,7 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
         else if (liveSec > 0) "Prices, stops, targets and limit orders are checked every ${if (liveSec == 30) "30 seconds" else "minute"}, " +
             "even with the app closed (a small \"BWS Trader live\" notification stays while it runs, 9 AM to 11:45 PM on " +
             "trading days). New signals still come on each finished 15-minute candle. Uses more battery and data."
-        else "Updates about every 15 minutes in the background (Android decides the exact time). Lightest on battery.", 12,
+        else "Checks in the background about every 15 minutes (Android decides the exact time), so new BUY signals can be up to 15 minutes late. Lightest on battery.", 12,
     )
     Spacer(Modifier.height(8.dp))
     BrokerSettings()

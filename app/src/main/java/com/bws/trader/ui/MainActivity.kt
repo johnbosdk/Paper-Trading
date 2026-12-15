@@ -174,28 +174,40 @@ fun TraderApp() {
     }
 
     val signals = remember(tick) { Store.signals(ctx) }
-    // Fast on-screen prices: every 1-2 seconds for the stock you have open and your open positions
-    // (screen only; stops and trades still use the 30 / 60 s updates). Paused when the app isn't visible.
+    // Fast on-screen prices: every second for every stock in the app (up to what one broker request carries),
+    // plus the stock you have open and your positions. Screen only; stops and trades still use the 30 / 60 s updates.
+    // Paused when the app isn't visible.
     var fast by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             while (true) {
+                val began = System.currentTimeMillis()
                 val t = Instant.now().epochSecond
-                // What's on screen: the open stock, your positions and the list you're looking at.
-                val onScreen = withContext(Dispatchers.IO) {
-                    if (openStock != null || tab != 0) emptyList()
-                    else when (listIdx) {
-                        2 -> Store.scanResult(ctx)?.stocks?.map { it.symbol }.orEmpty()
-                        3 -> Store.scanResult(ctx)?.options?.map { it.symbol }.orEmpty()
+                // Every stock in the app: your lists, the scanner's stocks and today's movers, refreshed together.
+                val shown = withContext(Dispatchers.IO) {
+                    val scan = Store.scanResult(ctx)
+                    val movers = Store.movers(ctx)
+                    // Options and commodities are refreshed only while their list is open.
+                    val extra = if (openStock == null && tab == 0) when (listIdx) {
+                        3 -> scan?.options?.map { it.symbol }.orEmpty()
                         6 -> com.bws.trader.core.Commodities.ALL.map { it.symbol }
-                        7 -> Store.movers(ctx)?.let { m -> (m.gainers + m.losers + m.active + m.options).map { it.symbol } }.orEmpty()
-                        else -> Store.manualList(ctx, listIdx)
-                    }
+                        7 -> movers?.options?.map { it.symbol }.orEmpty()
+                        else -> emptyList()
+                    } else emptyList()
+                    Store.allManual(ctx) + scan?.stocks?.map { it.symbol }.orEmpty() +
+                        movers?.let { m -> (m.gainers + m.losers + m.active).map { it.symbol } }.orEmpty() + extra
                 }
-                val syms = (listOfNotNull(openStock) + Store.stateView(ctx).positions.keys + onScreen +
-                    (if (openStock == null && tab == 0) listOf("NIFTY", "BANKNIFTY") else emptyList()))
-                    .distinct().take(60)
+                // How many one request can carry: Upstox up to 500 keys, Fyers 50 (its limit per request), Yahoo 60 here.
+                val cap = when {
+                    com.bws.trader.data.Upstox.connected(ctx) -> 500
+                    com.bws.trader.data.Fyers.connected(ctx) -> 50
+                    else -> 60
+                }
+                val indices = if (openStock == null && tab == 0) listOf("NIFTY", "BANKNIFTY") else emptyList()
+                // Held and open stocks first, then the indices, then the lists.
+                val syms = (listOfNotNull(openStock) + Store.stateView(ctx).positions.keys + indices + shown)
+                    .distinct().take(cap)
                     .filter { if (com.bws.trader.core.Commodities.isCommodity(it)) Market.isCommodityOpen(t) else Market.isOpen(t) }
                 if (syms.isNotEmpty()) {
                     val got = withContext(Dispatchers.IO) {
@@ -206,10 +218,13 @@ fun TraderApp() {
                                 .awaitAll().mapNotNull { (s, p) -> p?.takeIf { !it.isNaN() && it > 0 }?.let { s to it } }.toMap()
                         }
                     }
-                    fast = got   // only the symbols being watched right now
+                    fast = got   // live prices for the stocks above; the rest keep the last full refresh
                 }
-                // Every second for up to 20 symbols (one request); every 2 s for longer lists, so Yahoo doesn't block us.
-                delay(if (syms.size <= 20) 1_000 else 2_000)
+                // Every second while a broker is connected (one request covers the whole list), or for up to 20 symbols.
+                // Otherwise every 2 s for longer lists, so Yahoo doesn't block us. The wait is what's left of the second.
+                val live = com.bws.trader.data.Upstox.connected(ctx) || com.bws.trader.data.Fyers.connected(ctx)
+                val gap = if (live || syms.size <= 20) 1_000L else 2_000L
+                delay((gap - (System.currentTimeMillis() - began)).coerceAtLeast(0L))
             }
         }
     }
