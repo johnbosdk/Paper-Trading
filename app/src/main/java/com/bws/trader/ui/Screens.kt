@@ -33,7 +33,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +82,7 @@ import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -436,13 +442,52 @@ fun FnoScreen(
 }
 
 // ───────── Orders ─────────
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrdersScreen(orders: List<Order>, pending: List<PendingOrder> = emptyList(), onCancel: (Long) -> Unit = {}) {
-    if (orders.isEmpty() && pending.isEmpty()) {
-        EmptyState("No orders yet. Paper orders from signals, Buy-at orders and your Buy/Sell taps appear here.")
-    } else LazyColumn {
-        if (pending.isNotEmpty()) item { Muted("  Open orders (${pending.size}) · waiting for the price", 12) }
-        items(pending, key = { "p_" + it.id }) { o ->
+    val nowSec = System.currentTimeMillis() / 1000
+    val todayStr = localDate(nowSec).toString()
+    val yesterdayStr = localDate(nowSec - 86_400).toString()
+    var picked by remember { mutableStateOf<String?>(null) }    // null = today; otherwise a yyyy-MM-dd day
+    var pickerOpen by remember { mutableStateOf(false) }
+    val shown = picked ?: todayStr
+    val isOther = shown != todayStr && shown != yesterdayStr
+    val showPending = shown == todayStr                          // open limit orders only exist for today
+    val pendingShown = if (showPending) pending else emptyList()
+    val dayOrders = orders.filter { localDate(it.time).toString() == shown }
+    val pickedLabel = LocalDate.parse(shown).format(DateTimeFormatter.ofPattern("d MMM"))
+    LazyColumn {
+        item {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = shown == todayStr, onClick = { picked = null }, label = { Text("Today") })
+                FilterChip(selected = shown == yesterdayStr, onClick = { picked = yesterdayStr }, label = { Text("Yesterday") })
+                FilterChip(selected = isOther, onClick = { pickerOpen = true },
+                    label = { Text(if (isOther) pickedLabel else "Pick date") })
+            }
+        }
+        if (pickerOpen) item {
+            val initial = LocalDate.parse(shown).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            val dateState = rememberDatePickerState(initialSelectedDateMillis = initial)
+            DatePickerDialog(
+                onDismissRequest = { pickerOpen = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        dateState.selectedDateMillis?.let { ms ->
+                            picked = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().toString()
+                        }
+                        pickerOpen = false
+                    }) { Text("OK") }
+                },
+                dismissButton = { TextButton(onClick = { pickerOpen = false }) { Text("Cancel") } },
+            ) { DatePicker(state = dateState) }
+        }
+        if (pendingShown.isEmpty() && dayOrders.isEmpty()) item {
+            EmptyState(if (showPending) "No orders yet. Paper orders from signals, Buy-at orders and your Buy/Sell taps appear here."
+                       else "No orders on $pickedLabel.")
+        }
+        if (pendingShown.isNotEmpty()) item { Muted("  Open orders (${pendingShown.size}) · waiting for the price", 12) }
+        items(pendingShown, key = { "p_" + it.id }) { o ->
             val buy = o.contract.product == "OPT" || o.spotSide == "LONG"
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -459,8 +504,8 @@ fun OrdersScreen(orders: List<Order>, pending: List<PendingOrder> = emptyList(),
             }
             HorizontalDivider()
         }
-        if (orders.isNotEmpty()) item { Muted("  Executed (${orders.size})", 12) }
-        items(orders.reversed()) { o ->
+        if (dayOrders.isNotEmpty()) item { Muted("  Executed (${dayOrders.size})", 12) }
+        items(dayOrders.reversed()) { o ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
