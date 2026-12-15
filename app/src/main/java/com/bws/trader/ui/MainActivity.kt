@@ -163,9 +163,10 @@ fun TraderApp() {
     LaunchedEffect(Unit) {
         refresh()
         while (true) {
-            // With live updates on, the background service does the work; the screen just re-reads the results.
+            // With live updates on, the background service does the work; the screen re-reads the results
+            // at least every 30 seconds, so a 5-minute update setting still shows new prices promptly.
             val sec = Store.liveSec(ctx)
-            delay(if (sec > 0) maxOf(sec, 2) * 1000L else 60_000L)
+            delay(if (sec > 0) minOf(maxOf(sec, 2), 30) * 1000L else 60_000L)
             if (sec > 0) { tick++; continue }
             val t = Instant.now().epochSecond
             // NSE hours: every minute. MCX evening: every minute too (NSE prices are only re-fetched every 30 min then).

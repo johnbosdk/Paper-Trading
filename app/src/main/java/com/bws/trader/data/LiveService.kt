@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 
 /**
- * Keeps the paper trader updating every 30 or 60 seconds, also when the app is closed.
+ * Keeps the paper trader updating every 1 second, 30 seconds, 1 minute or 5 minutes, also when the app is closed.
  * Android only allows this with a visible notification (a "foreground service").
  * Works 9:00 AM - 11:45 PM on trading days (NSE + MCX); outside those hours it just waits.
  */
@@ -101,7 +101,7 @@ class LiveService : Service() {
             return NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("BWS Trader live")
-                .setContentText("Paper trading · updating every ${when (sec) { 1 -> "second"; 30 -> "30 seconds"; else -> "minute" }}")
+                .setContentText("Paper trading · updating every ${when (sec) { 1 -> "second"; 30 -> "30 seconds"; 300 -> "5 minutes"; else -> "minute" }}")
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setContentIntent(pi)

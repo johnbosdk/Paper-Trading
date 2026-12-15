@@ -76,7 +76,7 @@ object Store {
 
     // ── Automatic BUY lists (scanner) ──
     fun scanOn(ctx: Context) = p(ctx).getBoolean("scanOn", true)
-    /** How often prices update: 30 or 60 seconds (also in the background, via LiveService), or 0 = every 15 minutes. */
+    /** How often prices update: 1, 30 or 60 seconds or 300 (5 minutes), also in the background via LiveService; 0 = every 15 minutes (WorkManager). */
     fun liveSec(ctx: Context) = p(ctx).getInt("liveSec", 60)
     fun setLiveSec(ctx: Context, s: Int) = p(ctx).edit().putInt("liveSec", s).apply()
 

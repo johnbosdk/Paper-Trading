@@ -803,11 +803,15 @@ private fun SettingsSection(ctx: Context, cfg: EngineConfig, onSaved: () -> Unit
     )
     Spacer(Modifier.height(8.dp))
     Text("Price updates", fontWeight = FontWeight.Medium)
-    Segmented(listOf("1" to "1 sec", "30" to "30 sec", "60" to "1 min", "0" to "15 min"), liveSec.toString()) { liveSec = it.toInt() }
+    Segmented(listOf("1" to "1 sec", "30" to "30 sec", "60" to "1 min", "300" to "5 min", "0" to "15 min"), liveSec.toString()) { liveSec = it.toInt() }
     Muted(
         if (liveSec == 1) "Your open trades and limit orders are checked every second; watchlists, signals and auto trades " +
             "update every 30 seconds. Runs with the app closed too (a small \"BWS Trader live\" notification stays, 9 AM to " +
             "11:45 PM on trading days). Uses the most battery and data."
+        else if (liveSec == 300) "Prices, stops, targets and limit orders are checked every 5 minutes, even with the app closed " +
+            "(a small \"BWS Trader live\" notification stays while it runs, 9 AM to 11:45 PM on trading days). " +
+            "Stops and targets are only checked at those times, so a fast move can pass your stop. " +
+            "New signals still come on each finished 15-minute candle. Uses less battery and data than 1 min."
         else if (liveSec > 0) "Prices, stops, targets and limit orders are checked every ${if (liveSec == 30) "30 seconds" else "minute"}, " +
             "even with the app closed (a small \"BWS Trader live\" notification stays while it runs, 9 AM to 11:45 PM on " +
             "trading days). New signals still come on each finished 15-minute candle. Uses more battery and data."
